@@ -23,3 +23,28 @@ jobs:
       - run: npm ci
       - run: npm run check:dashboard
       - run: npm run build:dashboard
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.15"
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: uv sync --locked --all-groups
+      - run: npm ci
+      - run: npm exec --workspace=apps/dashboard -- playwright install --with-deps chromium
+      - run: npm run build:dashboard
+      - run: npm run test:e2e --workspace=apps/dashboard
+        env:
+          COMPUTEFLOW_E2E_MANAGED: "1"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-failure-traces
+          path: apps/dashboard/test-results/
+          retention-days: 7

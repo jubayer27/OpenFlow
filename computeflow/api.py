@@ -7,9 +7,10 @@ import secrets
 from contextlib import asynccontextmanager
 from functools import lru_cache
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from computeflow.contracts import ExecuteRequest, ExecuteResult, ExperimentConfig, PolicyConfig
 from computeflow.experiments import ExperimentService, hash_json, validate_config
@@ -45,7 +46,20 @@ async def lifespan(app: FastAPI):
     await get_service().shutdown()
 
 
-def require_auth(authorization: str | None = Header(default=None)) -> None:
+def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
+    origin = request.headers.get("origin")
+    allowed_origins = {
+        value.strip()
+        for value in os.getenv(
+            "COMPUTEFLOW_ALLOWED_ORIGINS", "http://127.0.0.1:3000,http://localhost:3000"
+        ).split(",")
+        if value.strip()
+    }
+    allowed_origins.add(str(request.base_url).rstrip("/"))
+    if request.headers.get("sec-fetch-site") == "cross-site" or (
+        origin is not None and origin not in allowed_origins
+    ):
+        raise HTTPException(status_code=403, detail="Browser origin is not allowed")
     key = os.getenv("COMPUTEFLOW_API_KEY")
     if key and not secrets.compare_digest(authorization or "", f"Bearer {key}"):
         raise HTTPException(status_code=401, detail="Invalid API credential")
@@ -53,6 +67,14 @@ def require_auth(authorization: str | None = Header(default=None)) -> None:
 
 app = FastAPI(
     title="ComputeFlow", version="0.2.0", lifespan=lifespan, dependencies=[Depends(require_auth)]
+)
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=[
+        host.strip()
+        for host in os.getenv("COMPUTEFLOW_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
+        if host.strip()
+    ],
 )
 
 

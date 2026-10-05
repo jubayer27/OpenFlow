@@ -42,3 +42,11 @@ npm run test:e2e --workspace=apps/dashboard
 ```
 
 See the [feature status](docs/FEATURES.md), [master spec](COMPUTEFLOW_DEVELOPMENT_SPEC.md), and [current state](docs/DEVELOPMENT_STATE.md). Real adapters, calibrated utility, isolated code verification, research datasets, statistical analysis, and held-out experiments remain pending.
+
+For isolated production-dashboard browser checks after building:
+
+```sh
+COMPUTEFLOW_E2E_MANAGED=1 npm run test:e2e --workspace=apps/dashboard
+```
+
+This starts temporary API/dashboard processes on ports 18000/13000 with a fresh temporary database and shuts down those processes after testing. It refuses to reuse existing servers. It does not exercise real providers or demonstrate user satisfaction. See [release readiness](docs/RELEASE_READINESS.md) for the remaining product and research acceptance gates.

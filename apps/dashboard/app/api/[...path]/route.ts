@@ -3,6 +3,21 @@ import { NextRequest } from "next/server";
 export const dynamic = "force-dynamic";
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
+  const allowedHosts = (process.env.COMPUTEFLOW_DASHBOARD_HOSTS || "127.0.0.1,localhost")
+    .split(",").map(host => host.trim());
+  // Next normalizes nextUrl to its listening address; the browser uses Host.
+  const host = request.headers.get("host") || "";
+  let incomingURL: URL;
+  try { incomingURL = new URL(`${request.nextUrl.protocol}//${host}`); }
+  catch { return Response.json({ detail: "Dashboard host is not allowed" }, { status: 400 }); }
+  if (incomingURL.host !== host.toLowerCase() || !allowedHosts.includes(incomingURL.hostname)) {
+    return Response.json({ detail: "Dashboard host is not allowed" }, { status: 400 });
+  }
+  const origin = request.headers.get("origin");
+  if (request.headers.get("sec-fetch-site") === "cross-site" ||
+      (origin !== null && origin !== incomingURL.origin)) {
+    return Response.json({ detail: "Browser origin is not allowed" }, { status: 403 });
+  }
   const { path } = await context.params;
   if (path[0] !== "v1" && path[0] !== "health") {
     return Response.json({ detail: "Unknown API route" }, { status: 404 });

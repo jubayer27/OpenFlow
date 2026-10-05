@@ -246,7 +246,7 @@ class Store:
                         session.commit()
         with Session(self.engine) as session:
             for experiment in session.scalars(
-                select(ExperimentRow).where(ExperimentRow.status == "running")
+                select(ExperimentRow).where(ExperimentRow.status.in_(["queued", "running"]))
             ):
                 experiment.status = "interrupted"
             session.commit()

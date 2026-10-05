@@ -124,6 +124,27 @@ class DurableBudgetLedger:
                 is not None
             )
 
+    def mark_interrupted(self) -> None:
+        """Retain every unsettled allowance when execution ends unexpectedly."""
+        with Session(self.engine) as session, session.begin():
+            pending = session.execute(
+                update(ReservationRow)
+                .where(
+                    ReservationRow.request_id == self.request_id,
+                    ReservationRow.state == "reserved",
+                )
+                .values(state="uncertain")
+                .returning(ReservationRow.action_id)
+            ).all()
+            if pending:
+                session.execute(
+                    update(LedgerRow)
+                    .where(LedgerRow.request_id == self.request_id)
+                    .values(
+                        usage_status="unknown", consumed_tokens=None, consumed_micro_usd=None
+                    )
+                )
+
     def remaining_budget(self) -> ComputeBudget:
         snapshot = self.snapshot()
         remaining = self.budget.model_copy(deep=True)

@@ -1,5 +1,20 @@
 import { expect, test } from "@playwright/test";
 
+test("dashboard proxy rejects foreign origins before forwarding requests", async ({ request, baseURL }) => {
+  const blockedHeaders: Record<string, string>[] = [
+    { Origin: "https://attacker.invalid" },
+    { "Sec-Fetch-Site": "cross-site" },
+  ];
+  for (const headers of blockedHeaders) {
+    const response = await request.post("/api/v1/requests", {
+      headers, data: { prompt: "This request must not be dispatched" },
+    });
+    expect(response.status()).toBe(403);
+  }
+  const local = await request.get("/api/v1/models", { headers: { Origin: baseURL! } });
+  expect(local.ok()).toBe(true);
+});
+
 test("format failure escalates and inspection shows saved accounting", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

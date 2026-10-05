@@ -5,7 +5,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | ID | Status | Evidence |
 | --- | --- | --- |
 | CF-001 | DONE | Git initialized; canonical spec, AGENTS, state and README installed; local API and console booted |
-| CF-002 | IN_PROGRESS | uv.lock/package-lock, CI config, 15 local backend checks and dashboard build/typecheck installed; private GitHub publication verified; hosted CI result pending |
+| CF-002 | IN_PROGRESS | Private GitHub publication and initial hosted CI pass; 22 backend checks and six isolated production browser checks pass locally; expanded hosted browser job pending |
 | CF-003 | TODO | Full-paper closest-method review and literature matrix |
 | CF-004 | TODO | Licensed real model pool and official capability/price snapshots |
 | CF-005 | IN_PROGRESS | Pydantic budgets, profiles, policies, plans, results, signals and experiment config implemented; full provider/action/manifest contracts remain |
@@ -13,7 +13,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | CF-007 | DONE | Success, format/failure recovery, delay, truncation, unknown usage fixtures; runtime/API/UI tests |
 | CF-008 | IN_PROGRESS | Integer synthetic pricing and no reasoning double count; real cache/reasoning normalization pending |
 | CF-009 | IN_PROGRESS | Database-atomic ledger concurrency and duplicate settlement tests pass on SQLite; PostgreSQL and complete release/reconciliation gate pending |
-| CF-010 | IN_PROGRESS | Zero/unbounded deadlines, in-flight cancellation and restart uncertainty tested; real remote cancellation/billing tests pending |
+| CF-010 | IN_PROGRESS | Zero/unbounded deadlines, immediate/queued/in-flight cancellation, shutdown and restart uncertainty tested; real remote cancellation/billing tests pending |
 | CF-011 | IN_PROGRESS | Every mock dispatch follows durable reservation; broader real-provider error contracts pending |
 | CF-012 | IN_PROGRESS | Ordered durable events, cursor replay, redacted input, stored plan diffs; multiworker sequence/transaction hardening pending |
 | CF-013 | DONE | Execute, health, requests and trace endpoints pass API integration checks with mocks |
@@ -33,7 +33,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | CF-027 | TODO | Pilot-informed evaluation margin/sample size and baseline lock |
 | CF-028 | DONE | Responsive console, dark/light modes, labeled empty/disconnected/synthetic states; mobile UI check |
 | CF-029 | IN_PROGRESS | Mock providers/models, prices and disablement pages; secure real provider administration pending |
-| CF-030 | IN_PROGRESS | Async submit, SSE cursor replay, cancel and trace navigation checked; UI reconnection fault matrix pending |
+| CF-030 | IN_PROGRESS | Async submit, SSE cursor replay, cancel and trace navigation checked in isolated production browser suite; hosted browser job and reconnection fault matrix pending |
 | CF-031 | DONE | Inspector shows saved budget/profile/plans/usage/signals and ordered expandable trace; UI check |
 | CF-032 | IN_PROGRESS | Stored overview metrics and immutable policy revisions; complete experiment filters/metric scopes pending |
 | CF-033 | DONE | Low/medium/high synthetic runs have separate IDs, actual costs and trace links; UI check |
@@ -41,11 +41,11 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | CF-035 | IN_PROGRESS | JSON raw items/manifest/traces/checksum; Parquet/CSV/CIs/subgroups pending |
 | CF-036 | IN_PROGRESS | Ordered trace timeline with plan diffs; richer graph/timing view pending |
 | CF-037 | IN_PROGRESS | Proposed claim page; evidence-backed artifact registry and claim transitions pending |
-| CF-038 | IN_PROGRESS | Mock format/failure/deadline/unknown fixtures tested; complete drift/substitution/real robustness matrix pending |
+| CF-038 | IN_PROGRESS | Mock faults plus queued cancellation/shutdown and unhandled worker errors with retained reservations tested; complete drift/substitution/real robustness matrix pending |
 | CF-039 | TODO | Research freeze after real pilot and closest-method review |
 | CF-040 | TODO | Held-out main/ablation/robustness studies |
 | CF-041 | TODO | Research frontiers/tables/confidence intervals |
 | CF-042 | TODO | Clean saved-output analysis reproduction |
 | CF-043 | TODO | Paper draft and artifact publication bundle |
-| CF-044 | IN_PROGRESS | Local security boundaries, state and handoff documented; final research/security audit pending |
+| CF-044 | IN_PROGRESS | Local host/origin guards, authenticated API boundary checks, Node production audit and release gates documented; multiuser security and final research/security audit pending |
 | CF-045–048 | DEFERRED | As specified in Section 17 |
