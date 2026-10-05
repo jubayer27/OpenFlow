@@ -1,0 +1,34 @@
+# Session log
+
+## 2026-10-05 — Session 1
+
+- Goal: bootstrap from a blank PyCharm starter and start the offline mock runtime.
+- Starting state: no Git repository; `main.py` only printed a greeting; no implementation checks existed.
+- Implemented: typed budgets, synthetic model registry, deterministic profiling/planning, per-request ledger, mock execution, SQLAlchemy request/trace storage, and FastAPI endpoints.
+- Validation: configured Python `-m pytest -q`: 4 passed. Ruff check found 7 fixable import/style issues; lint cleanup remains pending.
+- Runtime: started Uvicorn on `127.0.0.1:8000`; localhost mock request completed using `mock-small`, with 37 tokens, one model call, and synthetic cost of 7 micro-USD. Request ID: `10afd0cc-a757-4a80-9bc6-7121d23afb36`.
+- Service remains running for local inspection. Full dashboard, real adapters, PostgreSQL migrations, cancellation, and replanning remain pending.
+- Experiments/provider spend: none.
+
+## 2026-10-05 — Session 2: adaptive controller and research console
+
+- Goal: continue the full research system from the initial single-call mock API, with an OmniRoute-inspired dashboard using actual saved outcomes.
+- Implemented: Next.js responsive dark/light console; overview, Live Router, request history/inspector, providers/models, immutable policy versions, Budget Lab, synthetic experiments/results/export, trace timeline, proposed claim page and settings. Bounded adaptive runtime increases tokens after truncation and escalates after format/transient failures. JSON verification counts actions and remains separate from correctness.
+- Persistence: SQLAlchemy request/config/policy/model/experiment tables, durable atomic budget ledger/reservations, unique action admission, duplicate settlement rejection, uncertain restart handling, Alembic 0001 and PostgreSQL driver. Existing prototype data preserved.
+- APIs: bounded async queue, persisted SSE IDs and replay, cancellation, model enabled-state updates, policy creation, overview, experiment validate/run/status/cancel/resume and checksummed JSON bundle.
+- Validation commands/results: configured Python `-m pytest -q`: **15 passed in 5.73s**, with one upstream TestClient deprecation warning. Configured Python `-m ruff check . --fix`: final import issue fixed and zero remaining errors. `npm run check:dashboard`: passed. `npm run build:dashboard`: optimized build passed. `npm run test:e2e --workspace=apps/dashboard`: **5 passed in 11.7s** against the final durable-ledger API. Tests cover escalation→inspection, in-flight cancellation, Budget Lab's three IDs, synthetic experiment/export, and mobile overflow/navigation.
+- UI evidence: `artifacts/request-inspector.png`, `artifacts/experiment-results.png`, `artifacts/mobile-models.png` (ignored generated artifacts). The Browser plugin could not load its stale bundled service path; isolated Playwright app tests were used after reading the Browser skill. Initial duplicate test selectors were corrected; final suite passes.
+- Environment: API remains running on `127.0.0.1:8000`; dashboard on `127.0.0.1:3000`. Git initialized; all project files remain uncommitted. uv.lock and package-lock.json installed; offline CI configuration added but hosted CI not run.
+- Research evidence: synthetic engineering comparisons only. EXP-001–009 have NOT run. No paid calls, externally measured real-model advantage, calibrated utility, or proven novelty.
+- Decisions: ADR-007 records the offline controller/console scope, single-process queue, development SQLite, and pending PostgreSQL/research gates.
+- Blockers/limits: configured Docker daemon socket unavailable, so live PostgreSQL migration/invariant tests were not run. Real model pool, official prices, credentials/spend cap, closest-method review, disjoint research data, isolated verifier, statistical analysis/Parquet export, and remote security are pending. Complete feature map in `docs/FEATURES.md`.
+- Next tasks: CF-003 closest-method review; CF-004 licensed real pool/price snapshots and recorded cap; finish CF-006 PostgreSQL verification when an instance is available. Do not infer research success from synthetic fixture field-match percentages.
+- Next commands for local continuation: `uv run python main.py` and, in another terminal, `npm run dev:dashboard`; open `http://127.0.0.1:3000/playground` and choose Format & escalation. Avoid starting duplicates while the existing processes are running.
+
+## 2026-10-05 — Session 3: GitHub preparation
+
+- Owner requested publishing the current project to GitHub, authorizing the initial commit and upload.
+- Connected account: jubayer27. No repository remote configured; connector lists no accessible repositories; GitHub CLI is not installed.
+- Prepared source, tests, dependency locks, CI, requirements and continuity docs for the initial commit. Local secrets, SQLite databases, dependency directories, generated experiment artifacts, and UI screenshots are excluded.
+- Existing validation: Session 2's 15 backend tests, five UI tests, TypeScript check and production build passed. Upload review fixed the standalone typecheck to run `next typegen` before TypeScript; Next-managed next-env.d.ts is excluded per the installed Next.js guide. Runtime behavior is unchanged.
+- GitHub upload is pending the repository destination and an authenticated write path. Next task: set the selected remote, push the initial commit, verify its files and CI status.

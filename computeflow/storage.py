@@ -1,0 +1,334 @@
+"""Small durable request and ordered trace store for local development."""
+
+import json
+import os
+from datetime import UTC, datetime
+from threading import RLock
+
+from sqlalchemy import ForeignKey, Integer, String, Text, create_engine, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class RequestRow(Base):
+    __tablename__ = "requests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    status: Mapped[str] = mapped_column(String(32))
+    prompt_hash: Mapped[str] = mapped_column(String(64))
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
+class EventRow(Base):
+    __tablename__ = "trace_events"
+    request_id: Mapped[str] = mapped_column(ForeignKey("requests.id"), primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(60))
+    payload_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
+class ConfigRow(Base):
+    __tablename__ = "request_configs"
+    request_id: Mapped[str] = mapped_column(ForeignKey("requests.id"), primary_key=True)
+    config_json: Mapped[str] = mapped_column(Text)
+
+
+class PolicyRow(Base):
+    __tablename__ = "policy_versions"
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    config_json: Mapped[str] = mapped_column(Text)
+    checksum: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
+class ModelSettingRow(Base):
+    __tablename__ = "model_settings"
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    enabled: Mapped[int] = mapped_column(Integer)
+
+
+class ExperimentRow(Base):
+    __tablename__ = "experiments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    status: Mapped[str] = mapped_column(String(32))
+    config_json: Mapped[str] = mapped_column(Text)
+    manifest_json: Mapped[str] = mapped_column(Text)
+    metrics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
+class ExperimentItemRow(Base):
+    __tablename__ = "experiment_items"
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id"), primary_key=True)
+    item_key: Mapped[str] = mapped_column(String(150), primary_key=True)
+    payload_json: Mapped[str] = mapped_column(Text)
+
+
+class LedgerRow(Base):
+    __tablename__ = "budget_ledgers"
+    request_id: Mapped[str] = mapped_column(ForeignKey("requests.id"), primary_key=True)
+    budget_json: Mapped[str] = mapped_column(Text)
+    held_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    held_micro_usd: Mapped[int] = mapped_column(Integer, default=0)
+    consumed_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    consumed_micro_usd: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    model_calls: Mapped[int] = mapped_column(Integer, default=0)
+    verification_calls: Mapped[int] = mapped_column(Integer, default=0)
+    usage_status: Mapped[str] = mapped_column(String(40), default="known")
+    violations_json: Mapped[str] = mapped_column(Text, default="[]")
+
+
+class ReservationRow(Base):
+    __tablename__ = "budget_reservations"
+    action_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("budget_ledgers.request_id"))
+    plan_json: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(20), default="reserved")
+
+
+class Store:
+    def __init__(self, database_url: str | None = None):
+        url = database_url or os.getenv("COMPUTEFLOW_DATABASE_URL", "sqlite:///./computeflow.db")
+        self.engine = create_engine(
+            url, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {}
+        )
+        self._lock = RLock()
+        Base.metadata.create_all(self.engine)  # Replace with Alembic migrations at CF-006.
+
+    def create(self, request_id: str, prompt_hash: str, config: dict | None = None) -> None:
+        with Session(self.engine) as session:
+            session.add(
+                RequestRow(
+                    id=request_id,
+                    status="queued",
+                    prompt_hash=prompt_hash,
+                    created_at=datetime.now(UTC).isoformat(),
+                )
+            )
+            session.commit()
+            if config is not None:
+                session.add(ConfigRow(request_id=request_id, config_json=json.dumps(config)))
+                session.commit()
+
+    def event(self, request_id: str, event_type: str, payload: dict) -> None:
+        with self._lock, Session(self.engine) as session:
+            latest = session.scalars(
+                select(EventRow.sequence)
+                .where(EventRow.request_id == request_id)
+                .order_by(EventRow.sequence.desc())
+                .limit(1)
+            ).first()
+            session.add(
+                EventRow(
+                    request_id=request_id,
+                    sequence=(latest or 0) + 1,
+                    event_type=event_type,
+                    payload_json=json.dumps(payload),
+                    created_at=datetime.now(UTC).isoformat(),
+                )
+            )
+            session.commit()
+
+    def finish(self, request_id: str, status: str, result_json: str) -> None:
+        with Session(self.engine) as session:
+            row = session.get(RequestRow, request_id)
+            row.status = status
+            row.result_json = result_json
+            session.commit()
+
+    def get(self, request_id: str) -> dict | None:
+        with Session(self.engine) as session:
+            row = session.get(RequestRow, request_id)
+            if row is None:
+                return None
+            return {
+                "request_id": row.id,
+                "status": row.status,
+                "result": json.loads(row.result_json) if row.result_json else None,
+                "created_at": row.created_at,
+            }
+
+    def set_status(self, request_id: str, status: str) -> None:
+        with Session(self.engine) as session:
+            row = session.get(RequestRow, request_id)
+            if row is None:
+                raise KeyError(request_id)
+            row.status = status
+            session.commit()
+
+    def list_requests(self, limit: int = 100, status: str | None = None) -> list[dict]:
+        with Session(self.engine) as session:
+            query = select(RequestRow.id).order_by(RequestRow.created_at.desc()).limit(limit)
+            if status:
+                query = query.where(RequestRow.status == status)
+            ids = list(session.scalars(query))
+        return [self.get(request_id) for request_id in ids]
+
+    def add_policy(self, policy_id: str, config: dict, checksum: str) -> dict:
+        with Session(self.engine) as session:
+            if session.get(PolicyRow, policy_id) is None:
+                session.add(
+                    PolicyRow(
+                        id=policy_id,
+                        config_json=json.dumps(config),
+                        checksum=checksum,
+                        created_at=datetime.now(UTC).isoformat(),
+                    )
+                )
+                session.commit()
+        return self.get_policy(policy_id)
+
+    def get_policy(self, policy_id: str) -> dict | None:
+        with Session(self.engine) as session:
+            row = session.get(PolicyRow, policy_id)
+            return (
+                {
+                    "id": row.id,
+                    "config": json.loads(row.config_json),
+                    "checksum": row.checksum,
+                    "created_at": row.created_at,
+                }
+                if row
+                else None
+            )
+
+    def list_policies(self) -> list[dict]:
+        with Session(self.engine) as session:
+            ids = list(session.scalars(select(PolicyRow.id).order_by(PolicyRow.created_at)))
+        return [self.get_policy(policy_id) for policy_id in ids]
+
+    def model_settings(self) -> dict[str, bool]:
+        with Session(self.engine) as session:
+            return {row.id: bool(row.enabled) for row in session.scalars(select(ModelSettingRow))}
+
+    def set_model_enabled(self, model_id: str, enabled: bool) -> None:
+        with Session(self.engine) as session:
+            session.merge(ModelSettingRow(id=model_id, enabled=int(enabled)))
+            session.commit()
+
+    def recover_interrupted(self) -> int:
+        with Session(self.engine) as session:
+            ids = list(
+                session.scalars(
+                    select(RequestRow.id).where(
+                        RequestRow.status.in_(["queued", "planning", "executing"])
+                    )
+                )
+            )
+        for request_id in ids:
+            self.event(
+                request_id,
+                "recovery_uncertain",
+                {"reason": "process_restarted", "resubmitted": False, "usage_status": "unknown"},
+            )
+            self.set_status(request_id, "failed")
+            with Session(self.engine) as session:
+                wallet = session.get(LedgerRow, request_id)
+                if wallet is not None:
+                    pending = list(
+                        session.scalars(
+                            select(ReservationRow).where(
+                                ReservationRow.request_id == request_id,
+                                ReservationRow.state == "reserved",
+                            )
+                        )
+                    )
+                    if pending:
+                        wallet.usage_status = "unknown"
+                        wallet.consumed_tokens = None
+                        wallet.consumed_micro_usd = None
+                        for reservation in pending:
+                            reservation.state = "uncertain"
+                        session.commit()
+        with Session(self.engine) as session:
+            for experiment in session.scalars(
+                select(ExperimentRow).where(ExperimentRow.status == "running")
+            ):
+                experiment.status = "interrupted"
+            session.commit()
+        return len(ids)
+
+    def create_experiment(self, experiment_id: str, config: dict, manifest: dict) -> None:
+        with Session(self.engine) as session:
+            session.add(
+                ExperimentRow(
+                    id=experiment_id,
+                    status="queued",
+                    config_json=json.dumps(config),
+                    manifest_json=json.dumps(manifest),
+                    created_at=datetime.now(UTC).isoformat(),
+                )
+            )
+            session.commit()
+
+    def experiment(self, experiment_id: str) -> dict | None:
+        with Session(self.engine) as session:
+            row = session.get(ExperimentRow, experiment_id)
+            if row is None:
+                return None
+            items = list(
+                session.scalars(
+                    select(ExperimentItemRow)
+                    .where(ExperimentItemRow.experiment_id == experiment_id)
+                    .order_by(ExperimentItemRow.item_key)
+                )
+            )
+            return {
+                "id": row.id,
+                "status": row.status,
+                "config": json.loads(row.config_json),
+                "manifest": json.loads(row.manifest_json),
+                "created_at": row.created_at,
+                "metrics": json.loads(row.metrics_json) if row.metrics_json else None,
+                "items": [json.loads(item.payload_json) for item in items],
+            }
+
+    def list_experiments(self) -> list[dict]:
+        with Session(self.engine) as session:
+            ids = list(
+                session.scalars(select(ExperimentRow.id).order_by(ExperimentRow.created_at.desc()))
+            )
+        return [
+            {k: v for k, v in self.experiment(exp_id).items() if k != "items"} for exp_id in ids
+        ]
+
+    def save_experiment_item(self, experiment_id: str, key: str, item: dict) -> None:
+        with Session(self.engine) as session:
+            session.merge(
+                ExperimentItemRow(
+                    experiment_id=experiment_id, item_key=key, payload_json=json.dumps(item)
+                )
+            )
+            session.commit()
+
+    def update_experiment(
+        self, experiment_id: str, status: str, metrics: dict | None = None
+    ) -> None:
+        with Session(self.engine) as session:
+            row = session.get(ExperimentRow, experiment_id)
+            row.status = status
+            if metrics is not None:
+                row.metrics_json = json.dumps(metrics)
+            session.commit()
+
+    def events(self, request_id: str, after: int = 0) -> list[dict]:
+        with Session(self.engine) as session:
+            rows = session.scalars(
+                select(EventRow)
+                .where(EventRow.request_id == request_id, EventRow.sequence > after)
+                .order_by(EventRow.sequence)
+            ).all()
+            return [
+                {
+                    "request_id": row.request_id,
+                    "sequence": row.sequence,
+                    "event_type": row.event_type,
+                    "payload": json.loads(row.payload_json),
+                    "created_at": row.created_at,
+                }
+                for row in rows
+            ]
