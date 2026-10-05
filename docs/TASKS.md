@@ -5,7 +5,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | ID | Status | Evidence |
 | --- | --- | --- |
 | CF-001 | DONE | Git initialized; canonical spec, AGENTS, state and README installed; local API and console booted |
-| CF-002 | IN_PROGRESS | Private GitHub publication and initial hosted CI pass; 22 backend checks and six isolated production browser checks pass locally; expanded hosted browser job pending |
+| CF-002 | DONE | Dependency locks and private publication verified; 22 backend checks and six production browser checks pass locally; hosted runtime/dashboard/browser jobs passed in run 37301667088 on ce8ae85 |
 | CF-003 | TODO | Full-paper closest-method review and literature matrix |
 | CF-004 | TODO | Licensed real model pool and official capability/price snapshots |
 | CF-005 | IN_PROGRESS | Pydantic budgets, profiles, policies, plans, results, signals and experiment config implemented; full provider/action/manifest contracts remain |
@@ -33,7 +33,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | CF-027 | TODO | Pilot-informed evaluation margin/sample size and baseline lock |
 | CF-028 | DONE | Responsive console, dark/light modes, labeled empty/disconnected/synthetic states; mobile UI check |
 | CF-029 | IN_PROGRESS | Mock providers/models, prices and disablement pages; secure real provider administration pending |
-| CF-030 | IN_PROGRESS | Async submit, SSE cursor replay, cancel and trace navigation checked in isolated production browser suite; hosted browser job and reconnection fault matrix pending |
+| CF-030 | IN_PROGRESS | Async submit, SSE cursor replay, cancel and trace navigation checked in local and hosted isolated production browser suite; full reconnection fault matrix pending |
 | CF-031 | DONE | Inspector shows saved budget/profile/plans/usage/signals and ordered expandable trace; UI check |
 | CF-032 | IN_PROGRESS | Stored overview metrics and immutable policy revisions; complete experiment filters/metric scopes pending |
 | CF-033 | DONE | Low/medium/high synthetic runs have separate IDs, actual costs and trace links; UI check |
