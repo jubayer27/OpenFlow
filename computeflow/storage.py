@@ -51,6 +51,16 @@ class ModelSettingRow(Base):
     enabled: Mapped[int] = mapped_column(Integer)
 
 
+class ProviderConnectionRow(Base):
+    __tablename__ = "provider_connections"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    config_json: Mapped[str] = mapped_column(Text)
+    encrypted_key: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[int] = mapped_column(Integer, default=1)
+    health: Mapped[str] = mapped_column(String(40), default="not_checked")
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
 class ExperimentRow(Base):
     __tablename__ = "experiments"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

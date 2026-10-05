@@ -19,6 +19,7 @@ export default defineConfig({
       command: `${process.env.COMPUTEFLOW_PYTHON || ".venv/bin/python"} -m uvicorn computeflow.api:app --host 127.0.0.1 --port 18000`,
       cwd: root, url: "http://127.0.0.1:18000/health/ready", reuseExistingServer: false,
       env: { COMPUTEFLOW_DATABASE_URL: `sqlite:///${testDirectory}/test.db`,
+        COMPUTEFLOW_VAULT_PATH: `${testDirectory}/provider.key`,
         COMPUTEFLOW_API_KEY: "", COMPUTEFLOW_ALLOWED_HOSTS: "127.0.0.1,localhost",
         COMPUTEFLOW_ALLOWED_ORIGINS: baseURL },
     },

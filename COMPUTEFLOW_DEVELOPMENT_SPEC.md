@@ -13,7 +13,7 @@
 | Literature review cutoff | 2026-10-05; selected current sources, not an exhaustive review |
 | Source | Expanded from the supplied `COMPUTEFLOW_DEVELOPMENT_SPEC(1).md`, version 0.2-draft |
 | Current phase | P1/P2/P4 — offline controller and research console; research preparation incomplete |
-| Implementation status | Local mock workflows verified; see docs/DEVELOPMENT_STATE.md and docs/TASKS.md |
+| Implementation status | Local mock workflows and compatible provider adapters checked offline; capped live verification pending; see docs/DEVELOPMENT_STATE.md and docs/TASKS.md |
 | Immediate next task | CF-003 closest-method review; CF-006 PostgreSQL verification also pending |
 | Research status | Proposed hypotheses; no benchmark results or proven novelty yet |
 

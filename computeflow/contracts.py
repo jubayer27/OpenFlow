@@ -66,6 +66,7 @@ class ExecuteRequest(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     model_pool: list[str] | None = None
     expected_format: Literal["text", "json"] = "text"
+    execution_mode: Literal["mock", "live"] = "mock"
     mock_scenario: Literal[
         "success",
         "format_failure",
@@ -99,6 +100,9 @@ class ModelDescriptor(BaseModel):
     supports_schema: bool = False
     supports_tools: bool = False
     usage_semantics: str = "output_includes_reasoning"
+    synthetic: bool = True
+    provider_model_id: str | None = None
+    token_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
 
 
 class Usage(BaseModel):
@@ -106,6 +110,7 @@ class Usage(BaseModel):
     output_tokens: int = Field(ge=0)
     reasoning_tokens: int = Field(default=0, ge=0)
     known: bool = True
+    reported_cost_micro_usd: int | None = Field(default=None, ge=0)
 
     @property
     def total_tokens(self) -> int:
@@ -176,6 +181,7 @@ class ExecuteResult(BaseModel):
     cost_micro_usd: int | None = None
     budget: dict[str, Any]
     uncertainty: str = "mock response is not externally scored"
+    cost_basis: str = "synthetic_prices"
     elapsed_ms: float = 0
     plans: list[Plan] = Field(default_factory=list)
     evaluations: list[UtilityEstimate] = Field(default_factory=list)

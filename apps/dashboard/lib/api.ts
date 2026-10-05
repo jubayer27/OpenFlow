@@ -6,6 +6,7 @@ export type TraceEvent = {
   sequence: number; event_type: string; payload: Record<string, unknown>; created_at: string;
 };
 export type Result = {
+  synthetic?: boolean; cost_basis?: string;
   request_id: string; trace_id: string; status: string; answer: string | null; stop_reason: string;
   profile: { family: string; difficulty: number; context_tokens: number; uncertainty: number };
   initial_plan: Plan | null; final_plan: Plan | null; plans?: Plan[];
@@ -18,6 +19,7 @@ export type Result = {
 };
 export type RequestRecord = { request_id: string; status: string; result: Result | null; created_at: string };
 export type Model = { id: string; provider: string; tier: string; enabled: boolean; context_limit: number;
+  synthetic: boolean; provider_model_id?: string;
   output_limit: number; input_micro_usd_per_1k: number; output_micro_usd_per_1k: number;
   price_snapshot_id: string; supports_tools: boolean; supports_schema: boolean };
 export type PolicyConfig = { name: string; routing_mode: string; small_threshold: number; large_threshold: number;

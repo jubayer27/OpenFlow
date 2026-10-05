@@ -95,7 +95,9 @@ class DurableBudgetLedger:
                 wallet.usage_status = "unknown"
                 row.state = "uncertain"
                 return
-            actual_cost = estimate_cost(model, usage.input_tokens, usage.output_tokens)
+            actual_cost = usage.reported_cost_micro_usd
+            if actual_cost is None:
+                actual_cost = estimate_cost(model, usage.input_tokens, usage.output_tokens)
             wallet.held_tokens += usage.total_tokens - plan.reserved_tokens
             wallet.held_micro_usd += actual_cost - plan.reserved_micro_usd
             if wallet.consumed_tokens is not None:

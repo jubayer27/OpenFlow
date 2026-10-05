@@ -1,0 +1,29 @@
+# Local API provider connections
+
+This feature is for one trusted local user. It is not a hosted multiuser credential service. No live smoke test or research evaluation has run; adapter tests use an in-memory HTTP transport.
+
+## Connect and use
+
+1. Start the API and dashboard using README commands. Open **Providers → Add API provider**.
+2. Choose OpenRouter, Groq, or a custom compatible HTTPS API. Enter a connection name and API key in the password field. Use provider-account credentials, not the dashboard's optional API bearer key.
+3. Add one or more models with a local alias, exact provider model ID, context/output limits, a routing tier, token-cap parameter, current input/output USD prices per million tokens, source URL and checked date. These values remain user supplied and unverified. No guessed model IDs, prices or capability scores are installed.
+4. Save. This performs no provider request. The API key is encrypted on the server and cleared from the form; public responses expose only credential status.
+5. Optionally choose **Check metadata access**. This makes a GET `/models` request and reports accessible IDs; it does not run inference or establish model quality. The provider controls metadata availability and any associated account policy.
+6. Open **Live Router**, select **Live API**, choose automatic routing across enabled live models or one model, and preview the plan. Preview does not dispatch.
+7. Set the estimated cost, token, call and deadline caps. Authorize live calls in the form before executing. The submitted request and cap are recorded. The prompt leaves your machine for the selected provider; answers can contain prompt fragments and are retained locally.
+
+Disable a connection to stop future admission, or use **Rotate credential** to replace its key. Re-create a connection for a different model/price snapshot; previously saved request policy/model snapshots remain unchanged. In-flight calls cannot be recalled by disabling the connection.
+
+## Adapter contract
+
+The presets follow [OpenRouter's chat reference](https://openrouter.ai/docs/api_reference/overview) and [Groq's API reference](https://console.groq.com/docs/api-reference). Groq uses `max_completion_tokens`; OpenRouter uses `max_tokens`. Custom APIs can choose either parameter. Supported requests are one text user message, one nonstreaming answer and no tools. JSON expectation is a local parse check, not a provider schema guarantee. Gateway auto-routing/dynamic variants and Groq compound-tool models are rejected. Unsupported tools, model substitution or response forms fail conservatively.
+
+Every outbound completion follows a durable reservation. The adapter sends one HTTP attempt, does not follow redirects, disables environment proxies, requests no plugins/tools, and disables OpenRouter provider fallback. Local cancellation/deadline stops waiting but does not prove remote cancellation or billing. Missing/malformed usage or transport failure retains an uncertain allowance and stops further live dispatch.
+
+Live mode requires an explicit finite per-request USD cap and `best_effort` accounting. Admission relies on a local token heuristic and user prices; strict remote billing guarantees are unavailable. Reported prompt/completion token counts settle the ledger; reasoning counts are treated as an output subset. OpenRouter usage cost is converted from its [USD-denominated credits](https://openrouter.ai/support/) to integer micro-USD with upward rounding. Groq/custom costs use the user price snapshot and are labeled estimates. Neither includes a guaranteed invoice total, credit-purchase fees, independent BYOK billing or every possible provider charge. Overspend relative to reservation is recorded and prevents further dispatch.
+
+## Vault and endpoints
+
+Fernet encryption uses a local owner-only `0600` master key at `.computeflow/provider.key`, excluded from Git. Back up the database and key separately; losing the key prevents decryption of saved credentials. The local OS account can read both; encryption does not defend against compromise of that account. Administrators can inject `COMPUTEFLOW_VAULT_KEY` through their secret manager instead. Never commit or share either key.
+
+Default outbound host allowlist: `openrouter.ai,api.groq.com`. Custom endpoints require the server administrator to set `COMPUTEFLOW_PROVIDER_HOSTS`; endpoints must use HTTPS/443 with no userinfo, query or fragment. Do not enable a hostname you do not control/trust. This is an administrator trust boundary, not general arbitrary-URL support. Native Anthropic/Gemini protocols, insecure localhost inference, streaming tokens, full chat history, hosted accounts and secret deletion/retention workflows remain pending.

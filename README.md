@@ -1,6 +1,6 @@
 # ComputeFlow
 
-ComputeFlow is a research prototype for budget-aware LLM inference. It now has an OmniRoute-inspired research console, a bounded adaptive controller, database-atomic resource reservations, live traces, and a resumable synthetic baseline harness. Mock responses and prices are engineering fixtures; no real research results have been established.
+ComputeFlow is a research prototype for budget-aware LLM inference. It has an OmniRoute-inspired console, an adaptive controller, durable resource reservations, live traces, encrypted local API provider connections, and a resumable synthetic baseline harness. Provider adapters are tested offline; no live smoke or real research results have been established.
 
 ## Start locally
 
@@ -41,7 +41,9 @@ npm exec --workspace=apps/dashboard -- playwright install chromium
 npm run test:e2e --workspace=apps/dashboard
 ```
 
-See the [feature status](docs/FEATURES.md), [master spec](COMPUTEFLOW_DEVELOPMENT_SPEC.md), and [current state](docs/DEVELOPMENT_STATE.md). Real adapters, calibrated utility, isolated code verification, research datasets, statistical analysis, and held-out experiments remain pending.
+To connect a provider, open **Providers → Add API provider**, enter your key and model/price snapshots, then select **Live API** in Live Router. Saving and previewing make no provider call. Live execution requires a recorded per-request estimated cost cap and explicit authorization in the form. See [provider setup and boundaries](docs/PROVIDER_CONNECTIONS.md) and [how the local brain works](docs/LOCAL_BRAIN.md). This is a trusted local single-user feature; keep the dashboard on loopback.
+
+See the [feature status](docs/FEATURES.md), [master spec](COMPUTEFLOW_DEVELOPMENT_SPEC.md), and [current state](docs/DEVELOPMENT_STATE.md). Capped live adapter verification, calibrated utility, isolated code verification, research datasets, statistical analysis, and held-out experiments remain pending.
 
 For isolated production-dashboard browser checks after building:
 

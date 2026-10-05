@@ -70,3 +70,30 @@ test("responsive console exposes mobile navigation without page overflow", async
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: "../../artifacts/mobile-models.png", fullPage: true });
 });
+
+test("provider setup stores a credential once and exposes live routing without calling it", async ({ page, request }) => {
+  await page.goto("/providers");
+  await page.getByLabel("Connection name", { exact: true }).fill("UI offline test");
+  await page.getByLabel("Provider API key", { exact: true }).fill("test-only-ui-secret");
+  await page.getByLabel("Model alias", { exact: true }).fill("ui-example");
+  await page.getByLabel("Provider model ID", { exact: true }).fill("offline-example-model");
+  await page.getByLabel("Context limit", { exact: true }).fill("8192");
+  await page.getByLabel("Output limit", { exact: true }).fill("1024");
+  await page.getByLabel("Input USD per million tokens", { exact: true }).fill("1");
+  await page.getByLabel("Output USD per million tokens", { exact: true }).fill("2");
+  await page.getByLabel("Price source URL", { exact: true }).fill("https://example.invalid/offline-fixture");
+  await page.getByRole("button", { name: "Save provider connection", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "UI offline test", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Provider API key", { exact: true })).toHaveValue("");
+  const saved = await request.get("/api/v1/providers");
+  expect(await saved.text()).not.toContain("test-only-ui-secret");
+  await page.goto("/playground");
+  await page.getByRole("combobox", { name: "Execution mode", exact: true }).selectOption("live");
+  await expect(page.getByRole("button", { name: "Execute request", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Preview plan", exact: true }).click();
+  await expect(page.locator(".plan-model")).toContainText("ui-example");
+  // Preview only: this fake credential must never be dispatched.
+  await page.goto("/providers");
+  await page.getByRole("button", { name: "Disable provider", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Enable provider", exact: true })).toBeVisible();
+});

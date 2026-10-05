@@ -75,6 +75,9 @@ class RequestService:
             cost_micro_usd=snapshot.consumed_micro_usd,
             usage=Usage(input_tokens=0, output_tokens=0) if snapshot.model_calls == 0 else None,
             elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+            synthetic=request.execution_mode == "mock",
+            cost_basis="unknown" if unknown else "no_dispatch" if snapshot.model_calls == 0
+            else "user_price_estimate",
         )
         self.store.event(
             request_id, "finished", {"status": status, "stop_reason": result.stop_reason}

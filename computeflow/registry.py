@@ -34,3 +34,15 @@ MODELS = (
         price_snapshot_id="synthetic-v1",
     ),
 )
+
+
+def catalog(store, execution_mode: str | None = None) -> tuple[ModelDescriptor, ...]:
+    from computeflow.connections import configured_models
+
+    models = MODELS + configured_models(store)
+    settings = store.model_settings()
+    return tuple(
+        m.model_copy(update={"enabled": m.enabled and settings.get(m.id, True)})
+        for m in models
+        if execution_mode is None or m.synthetic == (execution_mode == "mock")
+    )

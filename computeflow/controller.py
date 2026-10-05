@@ -7,6 +7,7 @@ import time
 from dataclasses import asdict
 from uuid import uuid4
 
+from computeflow import live_provider
 from computeflow.contracts import (
     ExecuteRequest,
     ExecuteResult,
@@ -19,7 +20,7 @@ from computeflow.durable_ledger import DurableBudgetLedger
 from computeflow.planner import plan, profile
 from computeflow.policies import ensure_defaults
 from computeflow.provider import MockProvider
-from computeflow.registry import MODELS
+from computeflow.registry import catalog
 from computeflow.storage import Store
 
 
@@ -36,7 +37,7 @@ def create_request(request: ExecuteRequest, store: Store) -> str:
             "prompt_sha256": digest,
             "policy": request.policy,
             "constraints": config["constraints"],
-            "synthetic": True,
+            "synthetic": request.execution_mode == "mock",
         },
     )
     return request_id
@@ -48,6 +49,10 @@ async def execute(
     request_id: str | None = None,
     started_at: float | None = None,
 ) -> ExecuteResult:
+    if request.execution_mode == "live" and (
+        request.constraints.max_cost_usd is None or request.constraints.accounting_mode != "best_effort"
+    ):
+        raise ValueError("Live requests require an explicit cost cap and best_effort accounting")
     started_at = started_at if started_at is not None else time.monotonic()
     request_id = request_id or create_request(request, store)
     ensure_defaults(store)
@@ -57,10 +62,9 @@ async def execute(
     policy = PolicyConfig.model_validate(stored_policy["config"])
     task_profile = profile(request.prompt)
     ledger = DurableBudgetLedger(request.constraints, store, request_id)
-    settings = store.model_settings()
     models = tuple(
-        model.model_copy(update={"enabled": settings.get(model.id, model.enabled)})
-        for model in MODELS
+        model
+        for model in catalog(store, request.execution_mode)
         if request.model_pool is None or model.id in request.model_pool
     )
     store.set_status(request_id, "planning")
@@ -85,6 +89,7 @@ async def execute(
     answer = None
     aggregate_usage = Usage(input_tokens=0, output_tokens=0)
     unknown_usage = False
+    reported_costs_only = True
     status = RequestStatus.ABSTAINED
     stop_reason = "no_feasible_plan"
     selected = plan(task_profile, ledger.remaining_budget(), models, policy)
@@ -131,7 +136,7 @@ async def execute(
             )
             timeout = None if deadline is None else max(0, deadline - time.monotonic())
             try:
-                observation = await asyncio.wait_for(
+                generation = (
                     MockProvider().generate(
                         request.prompt,
                         selected.max_output_tokens,
@@ -139,9 +144,11 @@ async def execute(
                         scenario=request.mock_scenario,
                         expected_format=request.expected_format,
                         attempt=step + 1,
-                    ),
-                    timeout=timeout,
+                    ) if model.synthetic else live_provider.generate(
+                        store, model, request.prompt, selected.max_output_tokens
+                    )
                 )
+                observation = await asyncio.wait_for(generation, timeout=timeout)
             except TimeoutError:
                 ledger.settle(action_id, None, model)
                 active_action = None
@@ -163,6 +170,8 @@ async def execute(
             else:
                 aggregate_usage.input_tokens += observation.usage.input_tokens
                 aggregate_usage.output_tokens += observation.usage.output_tokens
+                aggregate_usage.reasoning_tokens += observation.usage.reasoning_tokens
+                reported_costs_only &= observation.usage.reported_cost_micro_usd is not None
             if observation.answer is not None:
                 answer = observation.answer
             store.event(
@@ -220,7 +229,9 @@ async def execute(
             if ledger.snapshot().violations:
                 status, stop_reason = RequestStatus.ABSTAINED, "provider_exceeded_reservation"
                 break
-            if unknown_usage and request.constraints.accounting_mode == "strict":
+            if unknown_usage and (
+                request.constraints.accounting_mode == "strict" or request.execution_mode == "live"
+            ):
                 status = (
                     RequestStatus.PROVIDER_FAILED if observation.error else RequestStatus.COMPLETED
                 )
@@ -315,6 +326,13 @@ async def execute(
         evaluations=evaluations,
         violations=snapshot.violations,
         policy_revision=request.policy,
+        synthetic=request.execution_mode == "mock",
+        cost_basis="synthetic_prices" if request.execution_mode == "mock" else (
+            "unknown" if unknown_usage else "provider_reported" if reported_costs_only and plans
+            else "user_price_estimate"
+        ),
+        uncertainty="mock response is not externally scored" if request.execution_mode == "mock"
+        else "Routing/token estimates and user prices are unverified; remote billing is not guaranteed",
     )
     store.event(
         request_id,

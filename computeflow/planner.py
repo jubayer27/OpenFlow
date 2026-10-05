@@ -57,7 +57,12 @@ def plan(
     tiers = ("small", "medium", "large")
     candidates = sorted(
         (m for m in models if m.enabled),
-        key=lambda m: (abs(tiers.index(m.tier) - tiers.index(desired)), tiers.index(m.tier)),
+        key=lambda m: (
+            abs(tiers.index(m.tier) - tiers.index(desired)), tiers.index(m.tier),
+            estimate_cost(m, profile_.context_tokens,
+                          min(output_allowance or profile_.output_token_estimate, m.output_limit)),
+            m.id,
+        ),
     )
     rejected = []
     for model in candidates:
@@ -90,6 +95,7 @@ def plan(
             reserved_tokens=reserved_tokens,
             reserved_micro_usd=reserved_cost,
             reason=f"difficulty_{desired}_feasible_{model.tier}",
+            estimate_status="synthetic_mock" if model.synthetic else "user_prices_token_heuristic",
             rejected_alternatives=rejected,
         )
     return None

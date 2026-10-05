@@ -8,15 +8,24 @@ from contextlib import asynccontextmanager
 from functools import lru_cache
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from computeflow.connections import (
+    ConnectionCreate,
+    ConnectionUpdate,
+    create_connection,
+    list_connections,
+    update_connection,
+)
 from computeflow.contracts import ExecuteRequest, ExecuteResult, ExperimentConfig, PolicyConfig
 from computeflow.experiments import ExperimentService, hash_json, validate_config
+from computeflow.live_provider import check_connection
 from computeflow.planner import plan, profile
 from computeflow.policies import checksum, ensure_defaults
-from computeflow.registry import MODELS
+from computeflow.registry import MODELS, catalog
 from computeflow.service import RequestService
 from computeflow.storage import Store
 
@@ -78,15 +87,47 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(request: Request, error: RequestValidationError):
+    # Pydantic's default error input can contain an entire provider form and its key.
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [
+                {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+                for item in error.errors()
+            ]
+        },
+    )
+
+
 def validate_request(request: ExecuteRequest) -> PolicyConfig:
     ensure_defaults(get_store())
     stored = get_store().get_policy(request.policy)
     if stored is None:
         raise HTTPException(status_code=422, detail="Unknown policy revision")
     if request.model_pool is not None and any(
-        model_id not in {m.id for m in MODELS} for model_id in request.model_pool
+        model_id not in {m.id for m in catalog(get_store(), request.execution_mode)}
+        for model_id in request.model_pool
     ):
         raise HTTPException(status_code=422, detail="Unknown model in pool")
+    if request.execution_mode == "live":
+        if (
+            request.constraints.max_cost_usd is None
+            or request.constraints.accounting_mode != "best_effort"
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Live requests require a cost cap and best_effort accounting",
+            )
+        if request.mock_scenario != "success":
+            raise HTTPException(
+                status_code=422, detail="Mock fault injection is unavailable in live mode"
+            )
+        if not any(m.enabled for m in catalog(get_store(), "live")):
+            raise HTTPException(
+                status_code=422, detail="Add and enable a real provider model first"
+            )
     return PolicyConfig.model_validate(stored["config"])
 
 
@@ -113,13 +154,9 @@ def ready() -> dict:
 
 @app.get("/v1/models")
 def models() -> dict:
-    settings = get_store().model_settings()
     return {
-        "models": [
-            model.model_copy(update={"enabled": settings.get(model.id, model.enabled)}).model_dump()
-            for model in MODELS
-        ],
-        "notice": "Synthetic capability and price fixtures",
+        "models": [model.model_dump() for model in catalog(get_store())],
+        "notice": "Mock fixtures and user-supplied live price/capability snapshots are labeled separately",
     }
 
 
@@ -129,7 +166,7 @@ class EnabledUpdate(BaseModel):
 
 @app.patch("/v1/models/{model_id}")
 def update_model(model_id: str, update: EnabledUpdate) -> dict:
-    if model_id not in {m.id for m in MODELS}:
+    if model_id not in {m.id for m in catalog(get_store())}:
         raise HTTPException(status_code=404, detail="Model not found")
     get_store().set_model_enabled(model_id, update.enabled)
     return {"id": model_id, "enabled": update.enabled}
@@ -148,7 +185,42 @@ def providers() -> dict:
                 "models": [m.id for m in MODELS],
             }
         ]
+        + list_connections(get_store())
     }
+
+
+@app.post("/v1/providers", status_code=201)
+def add_provider(config: ConnectionCreate) -> dict:
+    try:
+        return create_connection(get_store(), config)
+    except (ValueError, OSError) as error:
+        raise HTTPException(
+            status_code=503, detail="Provider credential vault is unavailable"
+        ) from error
+
+
+@app.patch("/v1/providers/{provider_id}")
+def edit_provider(provider_id: str, update: ConnectionUpdate) -> dict:
+    if provider_id not in {p["id"] for p in list_connections(get_store())}:
+        raise HTTPException(status_code=404, detail="Provider connection not found")
+    try:
+        return update_connection(get_store(), provider_id, update)
+    except (ValueError, OSError) as error:
+        raise HTTPException(
+            status_code=503, detail="Provider credential vault is unavailable"
+        ) from error
+
+
+@app.post("/v1/providers/{provider_id}/check")
+async def test_provider_metadata(provider_id: str) -> dict:
+    if provider_id not in {p["id"] for p in list_connections(get_store())}:
+        raise HTTPException(status_code=404, detail="Provider connection not found")
+    try:
+        return await check_connection(get_store(), provider_id)
+    except (ValueError, OSError) as error:
+        raise HTTPException(
+            status_code=422, detail="Enable provider and verify its vault/endpoint configuration"
+        ) from error
 
 
 @app.get("/v1/policies")
@@ -172,19 +244,17 @@ def profile_endpoint(request: ExecuteRequest) -> dict:
 def plan_endpoint(request: ExecuteRequest) -> dict:
     policy = validate_request(request)
     task_profile = profile(request.prompt)
-    settings = get_store().model_settings()
     pool = tuple(
         m
-        for m in MODELS
-        if settings.get(m.id, m.enabled)
-        and (request.model_pool is None or m.id in request.model_pool)
+        for m in catalog(get_store(), request.execution_mode)
+        if m.enabled and (request.model_pool is None or m.id in request.model_pool)
     )
     selected = plan(task_profile, request.constraints, pool, policy)
     return {
         "profile": task_profile.model_dump(),
         "plan": selected.model_dump() if selected else None,
         "estimate_only": True,
-        "synthetic": True,
+        "synthetic": request.execution_mode == "mock",
     }
 
 
@@ -282,7 +352,7 @@ def overview() -> dict:
     return {
         "request_count": len(records),
         "scope": "latest_1000_requests",
-        "synthetic": True,
+        "synthetic": all(result.get("synthetic", True) for result in results),
         "completed": sum(r["status"] == "completed" for r in records),
         "known_cost_micro_usd": sum(known_costs),
         "unknown_usage_count": sum(r["cost_micro_usd"] is None for r in results),
