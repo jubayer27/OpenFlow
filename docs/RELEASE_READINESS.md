@@ -6,7 +6,7 @@ Current release classification: local, single-process research prototype with mo
 
 | Gate | Acceptance evidence required | Current status / task |
 | --- | --- | --- |
-| Offline reliability | Backend invariants, production build, isolated browser checks and hosted CI | 22 backend/six browser checks and hosted three-job run 37301667088 pass on ce8ae85; broader fault coverage pending CF-030/038 |
+| Offline reliability | Backend invariants, production build, isolated browser checks and hosted CI | 39 backend/seven browser checks and hosted three-job run 37305924626 pass on 2d8dfb4; broader fault coverage pending CF-030/038 |
 | Real inference | At least two adapter paths with current capability/price snapshots, usage normalization, capped smoke and provider fault cases | OpenRouter/Groq compatible adapters and offline fault checks implemented; official pool and capped live smoke pending CF-004/008/020/021 |
 | Persistent recovery | Verified PostgreSQL migrations, transactional traces, single-owner recovery and no accidental redispatch | Partial SQLite only, CF-006/009/012 |
 | Local user experience | Clear onboarding, provider setup, meaningful real answers, actionable errors, accessible keyboard/mobile workflows | Mock console only, CF-028/029/030 |

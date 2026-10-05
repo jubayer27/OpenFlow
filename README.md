@@ -27,7 +27,7 @@ curl -s http://127.0.0.1:8000/health/ready
 curl -s -X POST http://127.0.0.1:8000/v1/execute -H 'Content-Type: application/json' -d '{"prompt":"Summarize this text","constraints":{"max_model_calls":1,"max_total_tokens":1000,"max_cost_usd":"0.01"}}'
 ```
 
-The default local store is SQLite for offline development. Set `COMPUTEFLOW_DATABASE_URL` to a `postgresql+psycopg://...` URL for PostgreSQL. Migration `0001` is verified on an empty SQLite database; live PostgreSQL verification is pending. For a new empty research database, run `uv run python -m alembic upgrade head` before starting. Existing prototype databases use automatic table creation; back up and inspect their schema before migration or stamping.
+The default local store is SQLite for offline development. Set `COMPUTEFLOW_DATABASE_URL` to a `postgresql+psycopg://...` URL for PostgreSQL. Migrations through `0002` are verified on an empty SQLite database; live PostgreSQL verification is pending. For a new empty research database, run `uv run python -m alembic upgrade head` before starting. Existing prototype databases use automatic table creation; back up and inspect their schema before migration or stamping.
 
 Run one API process. The queue, cancellation ownership, and restart recovery are local to that process. Prompts are not retained as raw inputs, but answers can contain prompt fragments. Both servers bind to loopback; remote deployment needs the work in [security.md](docs/security.md).
 
