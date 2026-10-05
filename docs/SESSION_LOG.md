@@ -32,3 +32,11 @@
 - Prepared source, tests, dependency locks, CI, requirements and continuity docs for the initial commit. Local secrets, SQLite databases, dependency directories, generated experiment artifacts, and UI screenshots are excluded.
 - Existing validation: Session 2's 15 backend tests, five UI tests, TypeScript check and production build passed. Upload review fixed the standalone typecheck to run `next typegen` before TypeScript; Next-managed next-env.d.ts is excluded per the installed Next.js guide. Runtime behavior is unchanged.
 - GitHub upload is pending the repository destination and an authenticated write path. Next task: set the selected remote, push the initial commit, verify its files and CI status.
+
+## 2026-10-05 — Session 4: private GitHub publication (CF-002)
+
+- Owner selected `jubayer27/OpenFlow` and changed the initially public empty repository to private before any upload.
+- Verified GitHub API `private=true` and `visibility=private` using Git's existing credential helper. The connected GitHub app cannot currently access this private repository; authenticated Git access works.
+- Added HTTPS origin and pushed `main`; GitHub API confirms source commit `b947b6cc7f7aa9602f1f786854618e802aef3025`. Local secrets, databases and generated artifacts remain excluded.
+- Hosted CI started: https://github.com/jubayer27/OpenFlow/actions/runs/37284476612 ; status was in progress at verification. No new runtime changes or paid calls.
+- Exact next task: CF-002 inspect hosted CI completion and fix any reported failures; then CF-003 closest-method review. Research gates remain incomplete.

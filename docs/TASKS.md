@@ -5,7 +5,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | ID | Status | Evidence |
 | --- | --- | --- |
 | CF-001 | DONE | Git initialized; canonical spec, AGENTS, state and README installed; local API and console booted |
-| CF-002 | IN_PROGRESS | uv.lock/package-lock, CI config, 15 local backend checks and dashboard build/typecheck installed; GitHub publication and hosted CI pending |
+| CF-002 | IN_PROGRESS | uv.lock/package-lock, CI config, 15 local backend checks and dashboard build/typecheck installed; private GitHub publication verified; hosted CI result pending |
 | CF-003 | TODO | Full-paper closest-method review and literature matrix |
 | CF-004 | TODO | Licensed real model pool and official capability/price snapshots |
 | CF-005 | IN_PROGRESS | Pydantic budgets, profiles, policies, plans, results, signals and experiment config implemented; full provider/action/manifest contracts remain |
