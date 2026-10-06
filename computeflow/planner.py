@@ -40,7 +40,11 @@ def plan(
     desired_tier: str | None = None,
     output_allowance: int | None = None,
     revision: int = 1,
+    routing_priority: str = "balanced",
+    latency_estimates_ms: dict[str, dict[str, float | int]] | None = None,
 ) -> Plan | None:
+    if routing_priority not in {"balanced", "cost", "speed", "quality"}:
+        raise ValueError("Unsupported routing priority")
     policy = policy or PolicyConfig(name="ComputeFlow V0")
     desired = desired_tier or (
         "small"
@@ -55,15 +59,30 @@ def plan(
     elif policy.routing_mode == "cascade" and desired_tier is None:
         desired = "small"
     tiers = ("small", "medium", "large")
-    candidates = sorted(
-        (m for m in models if m.enabled),
-        key=lambda m: (
-            abs(tiers.index(m.tier) - tiers.index(desired)), tiers.index(m.tier),
-            estimate_cost(m, profile_.context_tokens,
-                          min(output_allowance or profile_.output_token_estimate, m.output_limit)),
-            m.id,
-        ),
-    )
+    latency_estimates_ms = latency_estimates_ms or {}
+
+    def candidate_key(model: ModelDescriptor) -> tuple:
+        cost = estimate_cost(
+            model,
+            profile_.context_tokens,
+            min(output_allowance or profile_.output_token_estimate, model.output_limit),
+        )
+        if routing_priority == "cost":
+            return (cost, tiers.index(model.tier), model.id)
+        if routing_priority == "quality":
+            return (-tiers.index(model.tier), cost, model.id)
+        if routing_priority == "speed" and latency_estimates_ms:
+            statistics = latency_estimates_ms.get(model.id)
+            observed = statistics["median_ms"] if statistics else None
+            return (observed is None, observed if observed is not None else float("inf"), cost, model.id)
+        return (
+            abs(tiers.index(model.tier) - tiers.index(desired)),
+            tiers.index(model.tier),
+            cost,
+            model.id,
+        )
+
+    candidates = sorted((m for m in models if m.enabled), key=candidate_key)
     rejected = []
     for model in candidates:
         if (fixed or desired_tier is not None) and model.tier != desired:
@@ -86,6 +105,23 @@ def plan(
         if budget.max_cost_usd is not None and reserved_cost > budget.max_cost_usd * 1_000_000:
             rejected.append({"model_id": model.id, "reason": "cost_cap"})
             continue
+        if fixed or desired_tier is not None:
+            selection_basis = f"policy_tier_{desired}"
+        elif routing_priority == "cost":
+            selection_basis = "lowest_estimated_cost_among_feasible_models"
+        elif routing_priority == "quality":
+            selection_basis = "highest_user_assigned_tier_proxy_not_evaluated"
+        elif routing_priority == "speed" and latency_estimates_ms:
+            selection_basis = (
+                "historical_observed_latency"
+                if model.id in latency_estimates_ms
+                else "estimated_cost_fallback_no_latency_observations"
+            )
+        elif routing_priority == "speed":
+            selection_basis = "estimated_cost_fallback_no_latency_history"
+        else:
+            selection_basis = f"heuristic_difficulty_tier_{desired}"
+        latency_stats = latency_estimates_ms.get(model.id) if routing_priority == "speed" else None
         return Plan(
             revision=revision,
             model_id=model.id,
@@ -94,7 +130,19 @@ def plan(
             estimated_input_tokens=profile_.context_tokens,
             reserved_tokens=reserved_tokens,
             reserved_micro_usd=reserved_cost,
-            reason=f"difficulty_{desired}_feasible_{model.tier}",
+            reason=(
+                f"difficulty_{desired}_feasible_{model.tier}"
+                if routing_priority == "balanced"
+                else f"priority_{routing_priority}_{model.tier}"
+            ),
+            routing_priority=routing_priority,
+            selection_basis=selection_basis,
+            observed_latency_ms=(
+                float(latency_stats["median_ms"]) if latency_stats is not None else None
+            ),
+            latency_observation_count=(
+                int(latency_stats["observations"]) if latency_stats is not None else None
+            ),
             estimate_status="synthetic_mock" if model.synthetic else "user_prices_token_heuristic",
             rejected_alternatives=rejected,
         )

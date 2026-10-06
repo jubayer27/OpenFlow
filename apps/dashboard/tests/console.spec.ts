@@ -31,6 +31,19 @@ test("format failure escalates and inspection shows saved accounting", async ({ 
   expect(errors).toEqual([]);
 });
 
+test("routing priority previews cost and unverified quality choices", async ({ page }) => {
+  await page.goto("/playground");
+  await page.getByRole("combobox", { name: "Routing priority", exact: true }).selectOption("cost");
+  await page.getByRole("button", { name: "Preview plan", exact: true }).click();
+  await expect(page.locator(".plan-model")).toContainText("mock-small");
+  await expect(page.getByText(/lowest estimated cost among feasible models/)).toBeVisible();
+
+  await page.getByRole("combobox", { name: "Routing priority", exact: true }).selectOption("quality");
+  await page.getByRole("button", { name: "Preview plan", exact: true }).click();
+  await expect(page.locator(".plan-model")).toContainText("mock-large");
+  await expect(page.getByText(/highest user assigned tier proxy not evaluated/)).toBeVisible();
+});
+
 test("an in-flight request can be cancelled with uncertain billing", async ({ page }) => {
   await page.goto("/playground");
   await page.getByLabel("Fault injection").selectOption("delay");

@@ -31,6 +31,75 @@ def test_reservation_cannot_double_dispatch_or_exceed_cap():
     assert ledger.snapshot().model_calls == 1
 
 
+def test_routing_priorities_select_cost_tier_or_measured_latency():
+    task = profile("Explain model routing")
+    budget = ComputeBudget(max_cost_usd="0.01", max_total_tokens=4096)
+    cost_plan = plan(task, budget, MODELS, routing_priority="cost")
+    quality_plan = plan(task, budget, MODELS, routing_priority="quality")
+    speed_plan = plan(
+        task,
+        budget,
+        MODELS,
+        routing_priority="speed",
+        latency_estimates_ms={
+            "mock-small": {"median_ms": 140, "observations": 3},
+            "mock-medium": {"median_ms": 80, "observations": 3},
+            "mock-large": {"median_ms": 35, "observations": 3},
+        },
+    )
+    cold_start_speed = plan(task, budget, MODELS, routing_priority="speed")
+
+    assert cost_plan is not None and cost_plan.model_id == "mock-small"
+    assert cost_plan.selection_basis == "lowest_estimated_cost_among_feasible_models"
+    assert quality_plan is not None and quality_plan.model_id == "mock-large"
+    assert quality_plan.selection_basis == "highest_user_assigned_tier_proxy_not_evaluated"
+    assert speed_plan is not None and speed_plan.model_id == "mock-large"
+    assert speed_plan.selection_basis == "historical_observed_latency"
+    assert cold_start_speed is not None and cold_start_speed.model_id == "mock-small"
+    assert cold_start_speed.selection_basis == "estimated_cost_fallback_no_latency_history"
+
+
+def test_speed_routing_uses_repeated_successful_local_latency(tmp_path):
+    store = Store(f"sqlite:///{tmp_path / 'latency.db'}")
+    for model_id, samples in {
+        "mock-small": (130, 125, 140),
+        "mock-medium": (90, 85, 95),
+        "mock-large": (50, 48, 55),
+    }.items():
+        for sample in samples:
+            request_id = f"{model_id}-{sample}"
+            store.create(request_id, "0" * 64)
+            store.event(
+                request_id,
+                "settled",
+                {"model_id": model_id, "latency_ms": sample, "error": None},
+            )
+    request_id = "mock-large-failed"
+    store.create(request_id, "0" * 64)
+    store.event(
+        request_id,
+        "settled",
+        {"model_id": "mock-large", "latency_ms": 1, "error": "provider_error"},
+    )
+
+    estimates = store.recent_model_latency_stats()
+    assert estimates == {
+        "mock-small": {"median_ms": 130.0, "observations": 3},
+        "mock-medium": {"median_ms": 90.0, "observations": 3},
+        "mock-large": {"median_ms": 50.0, "observations": 3},
+    }
+    selected = plan(
+        profile("Explain model routing"),
+        ComputeBudget(max_cost_usd="0.01", max_total_tokens=4096),
+        MODELS,
+        routing_priority="speed",
+        latency_estimates_ms=estimates,
+    )
+    assert selected is not None and selected.model_id == "mock-large"
+    assert selected.observed_latency_ms == 50
+    assert selected.latency_observation_count == 3
+
+
 def test_end_to_end_trace_and_budget_stop(tmp_path):
     store = Store(f"sqlite:///{tmp_path / 'test.db'}")
     result = asyncio.run(execute(ExecuteRequest(prompt="Summarize this paragraph"), store))
@@ -41,6 +110,9 @@ def test_end_to_end_trace_and_budget_stop(tmp_path):
     events = store.events(result.request_id)
     assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
     assert all("Summarize this paragraph" not in str(event) for event in events)
+    assert next(event for event in events if event["event_type"] == "settled")["payload"][
+        "latency_ms"
+    ] > 0
     assert store.get(result.request_id)["result"]["answer"] == result.answer
 
     exhausted = asyncio.run(

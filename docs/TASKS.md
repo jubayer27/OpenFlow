@@ -18,7 +18,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | CF-012 | IN_PROGRESS | Ordered durable events, cursor replay, redacted input, stored plan diffs; multiworker sequence/transaction hardening pending |
 | CF-013 | DONE | Execute, health, requests and trace endpoints pass API integration checks with mocks |
 | CF-014 | IN_PROGRESS | Bounded difficulty/family/input/output features; full profile dimensions pending |
-| CF-015 | IN_PROGRESS | Mock/live catalogs separate; enabled models filtered and cheapest feasible candidate within preferred tier tested; verified capability/price calibration pending |
+| CF-015 | IN_PROGRESS | Mock/live catalogs separate; per-request cost, historical-speed, balanced and unverified assigned-tier priorities; disabled/infeasible models filtered; 43 backend tests and eight browser checks pass; task-specific quality and capability calibration pending |
 | CF-016 | DONE | Format/finish signals explicitly separate validity from correctness; tests inspect correctness=not_evaluated |
 | CF-017 | IN_PROGRESS | Local JSON verifier counts actions; code execution disabled and boundary documented in security.md |
 | CF-018 | IN_PROGRESS | Bounded calls/steps, escalation/cancellation/stops tested; full provider/verifier state matrix pending |
@@ -48,4 +48,7 @@ The full task list and dependencies are in Section 17 of the master spec. This f
 | CF-042 | TODO | Clean saved-output analysis reproduction |
 | CF-043 | TODO | Paper draft and artifact publication bundle |
 | CF-044 | IN_PROGRESS | Local host/origin guards, authenticated API boundary checks, Node production audit and release gates documented; multiuser security and final research/security audit pending |
-| CF-045–048 | DEFERRED | As specified in Section 17 |
+| CF-045 | IN_PROGRESS | `/v1/chat/completions` supports budgeted buffered text responses, explicit mock/live mode, model aliases, and documented unsupported fields; token streaming, idempotency, chat history and SDK/examples remain |
+| CF-046–048 | DEFERRED | As specified in Section 17 |
+| CF-049 | TODO | Verify clean Git download → local install → dashboard/API startup → multiple provider connections, plus paired database/vault backup and restore; hosted multiuser deployment is out of scope |
+| CF-050 | TODO | Build task-specific routing performance estimates from independently evaluated outcomes; calibrate quality/latency uncertainty on held-out workloads before labeling a route quality-optimized |

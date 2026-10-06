@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 from functools import lru_cache
 
@@ -20,10 +21,18 @@ from computeflow.connections import (
     list_connections,
     update_connection,
 )
-from computeflow.contracts import ExecuteRequest, ExecuteResult, ExperimentConfig, PolicyConfig
+from computeflow.contracts import (
+    AccountingMode,
+    ChatCompletionRequest,
+    ComputeBudget,
+    ExecuteRequest,
+    ExecuteResult,
+    ExperimentConfig,
+    PolicyConfig,
+)
 from computeflow.experiments import ExperimentService, hash_json, validate_config
 from computeflow.live_provider import check_connection
-from computeflow.planner import plan, profile
+from computeflow.planner import estimate_tokens, plan, profile
 from computeflow.policies import checksum, ensure_defaults
 from computeflow.registry import MODELS, catalog
 from computeflow.service import RequestService
@@ -249,7 +258,14 @@ def plan_endpoint(request: ExecuteRequest) -> dict:
         for m in catalog(get_store(), request.execution_mode)
         if m.enabled and (request.model_pool is None or m.id in request.model_pool)
     )
-    selected = plan(task_profile, request.constraints, pool, policy)
+    selected = plan(
+        task_profile,
+        request.constraints,
+        pool,
+        policy,
+        routing_priority=request.routing_priority,
+        latency_estimates_ms=get_store().recent_model_latency_stats(),
+    )
     return {
         "profile": task_profile.model_dump(),
         "plan": selected.model_dump() if selected else None,
@@ -270,6 +286,78 @@ def submit(request: ExecuteRequest):
 async def execute_endpoint(request: ExecuteRequest) -> ExecuteResult:
     _, task = submit(request)
     return await asyncio.shield(task)
+
+
+@app.post("/v1/chat/completions")
+async def chat_completions_endpoint(request: ChatCompletionRequest) -> dict:
+    if request.stream:
+        raise HTTPException(
+            status_code=422,
+            detail="Streaming token responses are not supported; set stream=false",
+        )
+    options = request.computeflow
+    if options.mode == "live" and options.max_cost_usd is None:
+        raise HTTPException(
+            status_code=422, detail="Live chat completions require a finite max_cost_usd"
+        )
+    models = catalog(get_store(), options.mode)
+    if request.model == "computeflow/auto":
+        model_pool = None
+    else:
+        model_pool = [model.id for model in models if model.id == request.model]
+        if not model_pool:
+            raise HTTPException(status_code=422, detail="Unknown model for the selected mode")
+
+    prompt = "\n\n".join(f"{message.role.title()}: {message.content}" for message in request.messages)
+    input_tokens = estimate_tokens(prompt)
+    execution = ExecuteRequest(
+        prompt=prompt,
+        constraints=ComputeBudget(
+            max_cost_usd=options.max_cost_usd,
+            max_latency_ms=options.max_latency_ms,
+            max_total_tokens=input_tokens + request.max_tokens,
+            max_model_calls=options.max_model_calls,
+            accounting_mode=(
+                AccountingMode.BEST_EFFORT if options.mode == "live" else AccountingMode.STRICT
+            ),
+        ),
+        policy=options.policy,
+        routing_priority=options.routing_priority,
+        model_pool=model_pool,
+        execution_mode=options.mode,
+    )
+    _, task = submit(execution)
+    result = await asyncio.shield(task)
+    selected = result.final_plan or result.initial_plan
+    response = {
+        "id": f"chatcmpl-{result.request_id}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": selected.model_id if selected else request.model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": result.answer or ""},
+                "finish_reason": "stop" if result.status == "completed" else None,
+            }
+        ],
+        "computeflow": {
+            "request_id": result.request_id,
+            "status": result.status,
+            "stop_reason": result.stop_reason,
+            "synthetic": result.synthetic,
+            "cost_micro_usd": result.cost_micro_usd,
+            "cost_basis": result.cost_basis,
+            "usage_status": result.budget.get("usage_status", "unknown"),
+        },
+    }
+    if result.usage is not None and result.usage.known:
+        response["usage"] = {
+            "prompt_tokens": result.usage.input_tokens,
+            "completion_tokens": result.usage.output_tokens,
+            "total_tokens": result.usage.input_tokens + result.usage.output_tokens,
+        }
+    return response
 
 
 @app.post("/v1/requests", status_code=202)

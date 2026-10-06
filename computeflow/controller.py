@@ -76,6 +76,7 @@ async def execute(
             "id": request.policy,
             "checksum": stored_policy["checksum"],
             "config": policy.model_dump(),
+            "routing_priority": request.routing_priority,
             "models": [model.model_dump() for model in models],
         },
     )
@@ -92,7 +93,15 @@ async def execute(
     reported_costs_only = True
     status = RequestStatus.ABSTAINED
     stop_reason = "no_feasible_plan"
-    selected = plan(task_profile, ledger.remaining_budget(), models, policy)
+    latency_estimates_ms = store.recent_model_latency_stats()
+    selected = plan(
+        task_profile,
+        ledger.remaining_budget(),
+        models,
+        policy,
+        routing_priority=request.routing_priority,
+        latency_estimates_ms=latency_estimates_ms,
+    )
     active_action = None
     active_model = None
 
@@ -136,6 +145,7 @@ async def execute(
             )
             timeout = None if deadline is None else max(0, deadline - time.monotonic())
             try:
+                dispatch_started = time.monotonic()
                 generation = (
                     MockProvider().generate(
                         request.prompt,
@@ -164,6 +174,7 @@ async def execute(
                 )
                 break
             ledger.settle(action_id, observation.usage, model)
+            action_latency_ms = round((time.monotonic() - dispatch_started) * 1000, 2)
             active_action = None
             if observation.usage is None or not observation.usage.known:
                 unknown_usage = True
@@ -182,6 +193,7 @@ async def execute(
                     "model_id": model.id,
                     "finish_reason": observation.finish_reason,
                     "error": observation.error,
+                    "latency_ms": action_latency_ms,
                     "usage": observation.usage.model_dump() if observation.usage else None,
                     "budget": asdict(ledger.snapshot()),
                 },
@@ -275,6 +287,8 @@ async def execute(
                 desired_tier=tier,
                 output_allowance=allowance,
                 revision=len(plans) + 1,
+                routing_priority=request.routing_priority,
+                latency_estimates_ms=latency_estimates_ms,
             )
             if next_plan:
                 next_plan.reason = trigger

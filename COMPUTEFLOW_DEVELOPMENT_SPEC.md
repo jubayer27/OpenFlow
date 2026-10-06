@@ -8,13 +8,14 @@
 | Working research title | ComputeFlow: Budget-Constrained Runtime Replanning for Multi-Model LLM Inference |
 | Owner | Md Jubayer Islam |
 | Engineering assistant | Codex |
+| First product target | Downloadable Git repository, locally hosted by one user, supporting multiple online provider connections |
 | Specification version | 1.0 |
-| Updated | 2026-10-05, Asia/Kuala_Lumpur |
+| Updated | 2026-10-06, Asia/Kuala_Lumpur |
 | Literature review cutoff | 2026-10-05; selected current sources, not an exhaustive review |
 | Source | Expanded from the supplied `COMPUTEFLOW_DEVELOPMENT_SPEC(1).md`, version 0.2-draft |
 | Current phase | P1/P2/P4 — offline controller and research console; research preparation incomplete |
 | Implementation status | Local mock workflows and compatible provider adapters checked offline; capped live verification pending; see docs/DEVELOPMENT_STATE.md and docs/TASKS.md |
-| Immediate next task | CF-003 closest-method review; CF-006 PostgreSQL verification also pending |
+| Immediate next task | CF-049 verify clean local download/install, multiple provider setup and backup/restore; CF-003 literature review and CF-006 PostgreSQL verification remain parallel gates |
 | Research status | Proposed hypotheses; no benchmark results or proven novelty yet |
 
 ## Contents
@@ -70,7 +71,8 @@ Example: an easy extraction request finishes with a low-cost model and schema va
 | MVP | Mock provider, registry, budget ledger, deterministic planner, execution API, stored traces, minimal live router | Offline end-to-end demo and invariant tests |
 | Research core | Adaptive token allocation, calibrated utility estimate, selective verification, replanning, two provider paths, baselines, benchmark runner | Versioned pilot and reproducible comparison artifacts |
 | Research dashboard | Overview, providers/models, policies, live router, inspector, budget lab, experiments/results, traces, paper evidence | Every metric links to actual saved data |
-| Later product | Broader provider support, compatibility extensions, shared workload budgets, user accounts, deployment hardening | Separate approved scope and research protocol |
+| First product delivery | Reliable local install, encrypted multiple-provider connections, everyday chat/API, local privacy and backup controls | Fresh-clone and restore acceptance; capped real-provider verification |
+| Later hosted product | Shared workspaces, user accounts, tenant isolation, production deployment and workload budgets | Separate approved scope and security/privacy protocol |
 
 Out of scope for the initial sprint: foundation-model training, a general multi-agent personality platform, blockchain/GPU marketplaces, production billing, enterprise multi-tenancy, Kubernetes fleets, unrestricted autonomous tools, and consumer chatbot features. ComputeFlow remains the compute-orchestration project described by the uploaded source.
 
@@ -334,7 +336,7 @@ computeflow/
   LICENSE
 ```
 
-These paths are proposed, not already created. The initial engineering task materializes the repository and instructions. Do not confuse embedded example files in this document with installed files.
+These paths are proposed, not already created. The initial engineering task materializes the repository and instructions. Do not confuse embedded example files in this document with installed files. The first product delivery is a downloadable, locally hosted single-user app with multiple provider connections; hosted multi-user accounts are later scope.
 
 ---
 
@@ -880,10 +882,12 @@ Status vocabulary: `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DEFERRED`. Initial
 | CF-042 | P0 | Fresh environment reproduces main analysis with checksums | 041 | TODO |
 | CF-043 | P1 | Paper draft, citations, limitations and artifact README | 003,042 | TODO |
 | CF-044 | P0 | Security/docs audit, live state and final handoff updated | 037,042 | TODO |
-| CF-045 | P2 | Tested chat-completions compatibility subset documented | 019,021 | DEFERRED |
+| CF-045 | P2 | Tested chat-completions compatibility subset documented | 019,021 | IN_PROGRESS |
 | CF-046 | P2 | Learned incremental-utility policy with held-out calibration | 026,027 | DEFERRED |
 | CF-047 | P2 | Optional OmniRoute passthrough adapter with actual-model traces | 021,003 | DEFERRED |
 | CF-048 | P2 | Workload-budget allocator and separate research protocol | 040 | DEFERRED |
+| CF-049 | P0 | Verify clean Git download, local install/start, multiple provider connections, and paired database/vault backup restore for the single-user self-hosted target | 002,020,029 | TODO |
+| CF-050 | P1 | Develop task-specific model quality estimates from independent outcomes and calibrate uncertainty on held-out workloads | 023,026,027 | TODO |
 
 No task becomes DONE without implementation/artifact path, validation evidence and an updated session entry. Promote deferred work only through a recorded scope decision.
 

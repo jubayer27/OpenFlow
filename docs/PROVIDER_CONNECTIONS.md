@@ -1,11 +1,11 @@
 # Local API provider connections
 
-This feature is for one trusted local user. It is not a hosted multiuser credential service. No live smoke test or research evaluation has run; adapter tests use an in-memory HTTP transport.
+This feature supports the first product target: one trusted local user can connect multiple provider accounts and models in a locally hosted ComputeFlow installation. It is not a hosted multiuser credential service. No live smoke test or research evaluation has run; adapter tests use an in-memory HTTP transport.
 
 ## Connect and use
 
-1. Start the API and dashboard using README commands. Open **Providers → Add API provider**.
-2. Choose OpenRouter, Groq, or a custom compatible HTTPS API. Enter a connection name and API key in the password field. Use provider-account credentials, not the dashboard's optional API bearer key.
+1. Download and run the repository locally using [LOCAL_HOSTING.md](LOCAL_HOSTING.md). Open **Providers → Add API provider**.
+2. Choose OpenRouter, Groq, or a custom compatible HTTPS API. Add one connection per provider account/key; you may create multiple connections, including multiple accounts on the same provider. Enter a connection name and API key in the password field. Use provider-account credentials, not the dashboard's optional API bearer key.
 3. Add one or more models with a local alias, exact provider model ID, context/output limits, a routing tier, token-cap parameter, current input/output USD prices per million tokens, source URL and checked date. These values remain user supplied and unverified. No guessed model IDs, prices or capability scores are installed.
 4. Save. This performs no provider request. The API key is encrypted on the server and cleared from the form; public responses expose only credential status.
 5. Optionally choose **Check metadata access**. This makes a GET `/models` request and reports accessible IDs; it does not run inference or establish model quality. The provider controls metadata availability and any associated account policy.

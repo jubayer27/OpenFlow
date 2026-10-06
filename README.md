@@ -1,6 +1,6 @@
 # ComputeFlow
 
-ComputeFlow is a research prototype for budget-aware LLM inference. It has an OmniRoute-inspired console, an adaptive controller, durable resource reservations, live traces, encrypted local API provider connections, and a resumable synthetic baseline harness. Provider adapters are tested offline; no live smoke or real research results have been established.
+ComputeFlow is a research prototype for budget-aware LLM inference. The first product target is a repository users can download and host locally for one user, with multiple online LLM provider connections. It has an OmniRoute-inspired console, an adaptive controller, durable resource reservations, live traces, encrypted local API provider connections, and a resumable synthetic baseline harness. Provider adapters are tested offline; no live smoke or real research results have been established.
 
 ## Start locally
 
@@ -27,6 +27,11 @@ curl -s http://127.0.0.1:8000/health/ready
 curl -s -X POST http://127.0.0.1:8000/v1/execute -H 'Content-Type: application/json' -d '{"prompt":"Summarize this text","constraints":{"max_model_calls":1,"max_total_tokens":1000,"max_cost_usd":"0.01"}}'
 ```
 
+An early OpenAI-compatible, buffered chat-completions subset is also available
+at `/v1/chat/completions`; it defaults to synthetic mock execution. See the
+[API integration guide](docs/api.md) for supported fields, explicit live-mode
+caps, and unsupported behavior.
+
 The default local store is SQLite for offline development. Set `COMPUTEFLOW_DATABASE_URL` to a `postgresql+psycopg://...` URL for PostgreSQL. Migrations through `0002` are verified on an empty SQLite database; live PostgreSQL verification is pending. For a new empty research database, run `uv run python -m alembic upgrade head` before starting. Existing prototype databases use automatic table creation; back up and inspect their schema before migration or stamping.
 
 Run one API process. The queue, cancellation ownership, and restart recovery are local to that process. Prompts are not retained as raw inputs, but answers can contain prompt fragments. Both servers bind to loopback; remote deployment needs the work in [security.md](docs/security.md).
@@ -44,6 +49,8 @@ npm run test:e2e --workspace=apps/dashboard
 To connect a provider, open **Providers → Add API provider**, enter your key and model/price snapshots, then select **Live API** in Live Router. Saving and previewing make no provider call. Live execution requires a recorded per-request estimated cost cap and explicit authorization in the form. See [provider setup and boundaries](docs/PROVIDER_CONNECTIONS.md) and [how the local brain works](docs/LOCAL_BRAIN.md). This is a trusted local single-user feature; keep the dashboard on loopback.
 
 See the [feature status](docs/FEATURES.md), [master spec](COMPUTEFLOW_DEVELOPMENT_SPEC.md), and [current state](docs/DEVELOPMENT_STATE.md). Capped live adapter verification, calibrated utility, isolated code verification, research datasets, statistical analysis, and held-out experiments remain pending.
+
+For the intended download-and-run workflow, multi-provider setup, local credential storage, backups, and network boundaries, see [Self-host ComputeFlow locally](docs/LOCAL_HOSTING.md). Multiple encrypted provider connections are supported in the local UI; hosted accounts and shared workspaces are not part of the first target.
 
 For isolated production-dashboard browser checks after building:
 

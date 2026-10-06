@@ -63,6 +63,7 @@ class ExecuteRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=100_000)
     constraints: ComputeBudget = Field(default_factory=ComputeBudget)
     policy: str = "computeflow-v0"
+    routing_priority: Literal["balanced", "cost", "speed", "quality"] = "balanced"
     metadata: dict[str, Any] = Field(default_factory=dict)
     model_pool: list[str] | None = None
     expected_format: Literal["text", "json"] = "text"
@@ -76,6 +77,49 @@ class ExecuteRequest(BaseModel):
         "unknown_usage",
         "failure",
     ] = "success"
+
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(min_length=1, max_length=100_000)
+
+
+class ChatComputeOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["mock", "live"] = "mock"
+    policy: str = "computeflow-v0"
+    routing_priority: Literal["balanced", "cost", "speed", "quality"] = "balanced"
+    max_cost_usd: Decimal | None = None
+    max_latency_ms: int = Field(default=30_000, ge=1)
+    max_model_calls: int = Field(default=1, ge=1, le=20)
+
+    @field_validator("max_cost_usd")
+    @classmethod
+    def valid_cost(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and (not value.is_finite() or value < 0):
+            raise ValueError("max_cost_usd must be finite and nonnegative")
+        return value
+
+
+class ChatCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = "computeflow/auto"
+    messages: list[ChatMessage] = Field(min_length=1, max_length=100)
+    max_tokens: int = Field(default=128, ge=1, le=32_768)
+    temperature: float = Field(default=1.0, ge=0, le=2)
+    stream: bool = False
+    computeflow: ChatComputeOptions = Field(default_factory=ChatComputeOptions)
+
+    @field_validator("temperature")
+    @classmethod
+    def supported_temperature(cls, value: float) -> float:
+        if value != 1.0:
+            raise ValueError("Only the default temperature (1.0) is currently supported")
+        return value
 
 
 class TaskProfile(BaseModel):
@@ -126,6 +170,10 @@ class Plan(BaseModel):
     reserved_tokens: int
     reserved_micro_usd: int
     reason: str
+    routing_priority: Literal["balanced", "cost", "speed", "quality"] = "balanced"
+    selection_basis: str = "difficulty_tier_estimate"
+    observed_latency_ms: float | None = None
+    latency_observation_count: int | None = None
     estimate_status: str = "synthetic_mock"
     verification: str = "none"
     rejected_alternatives: list[dict[str, str]] = Field(default_factory=list)

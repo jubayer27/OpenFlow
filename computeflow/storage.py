@@ -342,3 +342,32 @@ class Store:
                 }
                 for row in rows
             ]
+
+    def recent_model_latency_stats(self, limit: int = 500) -> dict[str, dict[str, float | int]]:
+        with Session(self.engine) as session:
+            rows = session.scalars(
+                select(EventRow.payload_json)
+                .where(EventRow.event_type == "settled")
+                .order_by(EventRow.created_at.desc(), EventRow.sequence.desc())
+                .limit(limit)
+            )
+            samples: dict[str, list[float]] = {}
+            for payload_json in rows:
+                payload = json.loads(payload_json)
+                model_id, elapsed = payload.get("model_id"), payload.get("latency_ms")
+                if (
+                    isinstance(model_id, str)
+                    and isinstance(elapsed, (int, float))
+                    and not isinstance(elapsed, bool)
+                    and elapsed > 0
+                    and payload.get("error") is None
+                ):
+                    samples.setdefault(model_id, []).append(float(elapsed))
+        return {
+            model_id: {
+                "median_ms": sorted(values)[len(values) // 2],
+                "observations": len(values),
+            }
+            for model_id, values in samples.items()
+            if len(values) >= 3
+        }

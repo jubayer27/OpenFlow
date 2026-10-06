@@ -1,6 +1,8 @@
 export type Plan = {
   revision: number; model_id: string; tier: string; max_output_tokens: number;
   reserved_tokens: number; reserved_micro_usd: number; reason: string;
+  routing_priority: "balanced" | "cost" | "speed" | "quality"; selection_basis: string;
+  observed_latency_ms?: number | null; latency_observation_count?: number | null;
 };
 export type TraceEvent = {
   sequence: number; event_type: string; payload: Record<string, unknown>; created_at: string;
