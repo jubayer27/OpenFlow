@@ -1,0 +1,13 @@
+{
+  "attested_on": "2026-10-15",
+  "authorizer": "Md Jubayer Islam",
+  "source": "Direct owner reply in the OpenFlow research conversation",
+  "owner_statement": "Confirmed: free quota available, no paid charges",
+  "provider_scope": "Configured NVIDIA hosted models only",
+  "maximum_authorized_paid_usd": "0",
+  "openai_authorized_for_this_study": false,
+  "groq_authorized_for_this_study": false,
+  "provider_invoice_independently_verified": false,
+  "unlimited_quota_claim": false,
+  "notice": "Owner account attestation permits the free NVIDIA development run. It is not a provider bill, a verified price schedule, or evidence of dollar savings. Credentials remain in the local encrypted vault."
+}

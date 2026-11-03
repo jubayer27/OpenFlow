@@ -11,6 +11,9 @@ __pycache__/
 *.db-shm
 *.db-wal
 experiments/runs/
+experiments/datasets/
+experiments/baseline-sources/
+experiments/model-snapshots/
 node_modules/
 .next/
 next-env.d.ts
@@ -19,3 +22,6 @@ test-results/
 playwright-report/
 artifacts/
 .computeflow/
+pytest-of-*/
+*.cfbackup/
+releases/

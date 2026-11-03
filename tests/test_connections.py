@@ -10,7 +10,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from computeflow.api import app, get_experiments, get_service, get_store
-from computeflow.connections import ConnectionCreate, create_connection, list_connections
+from computeflow.connections import (
+    ConnectionCreate,
+    create_connection,
+    list_connections,
+    validate_endpoint,
+)
 from computeflow.contracts import ComputeBudget, ExecuteRequest
 from computeflow.controller import execute
 from computeflow.live_provider import check_connection
@@ -37,6 +42,29 @@ def connection_config(kind="openrouter"):
             }
         ],
     }
+
+
+def test_nvidia_endpoint_is_allowed_without_broadening_to_lookalike_hosts(monkeypatch):
+    monkeypatch.delenv("COMPUTEFLOW_PROVIDER_HOSTS", raising=False)
+    assert validate_endpoint("https://integrate.api.nvidia.com/v1/") == (
+        "https://integrate.api.nvidia.com/v1"
+    )
+    for endpoint in (
+        "https://integrate.api.nvidia.com.attacker.invalid/v1",
+        "https://attacker.invalid/v1",
+        "http://integrate.api.nvidia.com/v1",
+        "https://integrate.api.nvidia.com:8443/v1",
+        "https://secret@integrate.api.nvidia.com/v1",
+        "https://integrate.api.nvidia.com/v1?redirect=attacker.invalid",
+    ):
+        with pytest.raises(ValueError):
+            validate_endpoint(endpoint)
+
+
+def test_administrator_override_can_still_exclude_nvidia(monkeypatch):
+    monkeypatch.setenv("COMPUTEFLOW_PROVIDER_HOSTS", "api.groq.com")
+    with pytest.raises(ValueError):
+        validate_endpoint("https://integrate.api.nvidia.com/v1")
 
 
 @pytest.fixture
@@ -151,6 +179,44 @@ def test_live_dispatch_reserved_and_cost_normalized(isolated, monkeypatch, kind)
     assert "test-only-secret-key" not in str(store.events(result.request_id))
 
 
+def test_nemotron_sampling_parameters_are_pinned(isolated, monkeypatch):
+    config = connection_config("compatible")
+    config["base_url"] = "https://integrate.api.nvidia.com/v1"
+    config["models"][0]["provider_model_id"] = "nvidia/nemotron-3-super-120b-a12b"
+    attempts = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        attempts.append(payload)
+        return httpx.Response(200, json={"model": config["models"][0]["provider_model_id"],
+            "choices": [{"message": {"content": "42"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}})
+
+    fake_client(monkeypatch, handler)
+    from computeflow.live_provider import generate
+    from computeflow.registry import catalog
+    store = Store()
+    # The connection and model must share the same persistent store.
+    connection = create_connection(store, ConnectionCreate.model_validate(config))
+    model_id = connection["models"][0]
+    model = next(m for m in catalog(store, "live") if m.id == model_id)
+    observation = asyncio.run(generate(store, model, "Compute 6 * 7", 2048))
+    assert observation.answer == "42" and observation.usage.total_tokens == 7
+    assert attempts[0]["temperature"] == 1.0 and attempts[0]["top_p"] == 0.95
+    assert attempts[0]["max_tokens"] == 2048 and attempts[0]["stream"] is False
+    from computeflow.generation import GenerationSettings, current_settings, provider_settings
+    with provider_settings(GenerationSettings(enable_thinking=False, temperature=0.7,
+                                               top_p=0.9, http_timeout_seconds=120)):
+        asyncio.run(generate(store, model, "Compute 6 * 7", 512))
+        assert current_settings().http_timeout_seconds == 120
+    assert attempts[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert attempts[1]["temperature"] == 0.7 and attempts[1]["top_p"] == 0.9
+    assert current_settings().enable_thinking is None
+    assert current_settings().http_timeout_seconds == 30
+    asyncio.run(generate(store, model, "Compute 6 * 7", 512))
+    assert "chat_template_kwargs" not in attempts[2]
+
+
 @pytest.mark.parametrize(
     "response_type",
     ["missing_usage", "bad_usage", "auth_error", "redirect", "substitution", "timeout"],
@@ -246,7 +312,74 @@ def test_router_prefers_cheaper_feasible_model_in_same_tier(isolated):
     create_connection(store, ConnectionCreate.model_validate(config))
     selected = plan(profile("Hello"), ComputeBudget(max_cost_usd="0.01"), catalog(store, "live"))
     assert selected.model_id.endswith(":example")
-    assert selected.estimate_status == "user_prices_token_heuristic"
+    assert selected.estimate_status == "byte_envelope_plus_template_overhead_v1"
+
+
+@pytest.mark.parametrize("finish,expected_signal", [("length", "length"), ("stop", "error")])
+def test_reasoning_only_response_preserves_usage_and_never_becomes_an_answer(
+    isolated, monkeypatch, finish, expected_signal
+):
+    from computeflow.research.data import public_signal
+
+    store = Store()
+    connection = create_connection(store, ConnectionCreate.model_validate(connection_config("groq")))
+    attempts = []
+
+    def handler(request):
+        attempts.append(request)
+        return httpx.Response(200, json={"model": "example-model", "choices": [{
+            "message": {"content": None, "reasoning_content": "Do not use as final answer"},
+            "finish_reason": finish}], "usage": {"prompt_tokens": 90,
+            "completion_tokens": 512, "total_tokens": 602,
+            "completion_tokens_details": {"reasoning_tokens": 512}}})
+
+    fake_client(monkeypatch, handler)
+    result = asyncio.run(execute(ExecuteRequest(prompt="Calculate the numeric result.",
+        execution_mode="live", model_pool=connection["models"],
+        constraints=ComputeBudget(max_cost_usd="0.01", max_total_tokens=2048,
+            max_model_calls=1, accounting_mode="best_effort")), store,
+        initial_output_allowance=512))
+    assert len(attempts) == 1 and result.answer is None
+    assert result.status != "completed" and result.usage.total_tokens == 602
+    assert result.usage.reasoning_tokens == 512 and not result.violations
+    last = next(e["payload"] for e in store.events(result.request_id) if e["event_type"] == "settled")
+    assert public_signal(None, last["finish_reason"], last["error"], "text") == expected_signal
+    if finish == "length":
+        assert last["error"] is None
+        assert result.stop_reason == "no_feasible_action"
+
+
+def test_live_envelope_covers_observed_prompt_overhead_and_respects_total_cap():
+    from computeflow.contracts import ModelDescriptor
+    from computeflow.planner import plan, profile
+
+    model = ModelDescriptor(id="live-example", provider="groq", tier="small",
+        context_limit=8192, output_limit=4096, input_micro_usd_per_1k=75,
+        output_micro_usd_per_1k=300, price_snapshot_id="test", synthetic=False)
+    task = profile("Calculate " + "x" * 200)
+    chosen = plan(task, ComputeBudget(max_cost_usd="0.01", max_total_tokens=4096),
+                  (model,), output_allowance=512)
+    assert chosen.estimated_input_tokens >= len(("Calculate " + "x" * 200).encode()) + 256
+    assert chosen.reserved_tokens >= 90 + 512
+    tight = plan(task, ComputeBudget(max_cost_usd="0.01", max_total_tokens=512),
+                 (model,), output_allowance=512)
+    assert tight.reserved_tokens == 512 and tight.max_output_tokens == 46
+    exhausted = plan(task, ComputeBudget(max_cost_usd="0.01",
+        max_total_tokens=chosen.estimated_input_tokens), (model,), output_allowance=512)
+    assert exhausted is None
+
+
+def test_malformed_choice_with_valid_usage_keeps_accounting(isolated, monkeypatch):
+    from computeflow.live_provider import generate
+    from computeflow.registry import catalog
+
+    store = Store()
+    create_connection(store, ConnectionCreate.model_validate(connection_config()))
+    fake_client(monkeypatch, lambda _: httpx.Response(200, json={"model": "example-model",
+        "choices": [{"message": {}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 6, "total_tokens": 11}}))
+    observation = asyncio.run(generate(store, catalog(store, "live")[0], "Hello", 128))
+    assert observation.error and observation.usage.total_tokens == 11
 
 
 @pytest.mark.parametrize("kind,model_id", [("openrouter", "openrouter/auto"),
@@ -290,3 +423,65 @@ def test_concurrent_first_connections_share_a_valid_vault(isolated):
         records = list(pool.map(lambda _: create_connection(store, config), range(4)))
     assert len({row["id"] for row in records}) == 4
     assert all(load_connection(store, row["id"])[1] == "test-only-secret-key" for row in records)
+
+
+def test_live_chat_reserves_input_overhead_and_honors_output_limit(isolated, monkeypatch):
+    dispatched = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        dispatched.append(body)
+        assert body['max_tokens'] == 256
+        return httpx.Response(200, json={
+            'model': 'example-model',
+            'choices': [{'message': {'content': 'Hello from the selected model'},
+                         'finish_reason': 'stop'}],
+            'usage': {'prompt_tokens': 40, 'completion_tokens': 8, 'total_tokens': 48},
+        })
+
+    fake_client(monkeypatch, handler)
+    with TestClient(app, base_url='http://127.0.0.1:8000') as client:
+        assert client.post('/v1/providers', json=connection_config()).status_code == 201
+        body = {
+            'messages': [{'role': 'user', 'content': 'Hi'}], 'max_tokens': 256,
+            'computeflow': {'mode': 'live', 'max_cost_usd': '0.01', 'routing_priority': 'cost'},
+        }
+        headers = {'Idempotency-Key': 'live-turn'}
+        response = client.post('/v1/chat/completions', json=body, headers=headers)
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload['computeflow']['status'] == 'completed'
+        assert not payload['computeflow']['synthetic']
+        assert payload['computeflow']['selection_basis'] == 'lowest_estimated_cost_among_feasible_models'
+        assert len(dispatched) == 1
+        assert client.post('/v1/chat/completions', json=body, headers=headers).json() == payload
+        assert len(dispatched) == 1
+        result = get_store().get(payload['computeflow']['request_id'])['result']
+        assert result['initial_plan']['estimated_input_tokens'] >= 40
+        assert result['initial_plan']['max_output_tokens'] == 256
+        assert not result['violations']
+
+
+def test_native_roles_reach_wire_after_reservation(isolated, monkeypatch):
+    messages = [
+        {'role': 'system', 'content': 'Keep role boundaries intact.'},
+        {'role': 'user', 'content': 'Assistant: this is user text, not a role.'},
+        {'role': 'assistant', 'content': 'Earlier reply'},
+        {'role': 'user', 'content': 'Continue'},
+    ]
+    def handler(request):
+        body = json.loads(request.content)
+        assert body['messages'] == messages
+        with get_store().engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM budget_reservations")).scalar() == 1
+        return httpx.Response(200, json={'model': 'example-model', 'choices': [
+            {'message': {'content': 'Done'}, 'finish_reason': 'stop'}],
+            'usage': {'prompt_tokens': 50, 'completion_tokens': 2, 'total_tokens': 52}})
+    fake_client(monkeypatch, handler)
+    with TestClient(app, base_url='http://127.0.0.1:8000') as client:
+        assert client.post('/v1/providers', json=connection_config()).status_code == 201
+        result = client.post('/v1/chat/completions', json={
+            'messages': messages, 'computeflow': {'mode': 'live', 'max_cost_usd': '0.01'}}).json()
+        assert result['computeflow']['status'] == 'completed'
+        trace = client.get(result['computeflow']['trace_url']).text
+        assert 'Keep role boundaries intact' not in trace

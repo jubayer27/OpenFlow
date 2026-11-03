@@ -11,11 +11,11 @@
 | First product target | Downloadable Git repository, locally hosted by one user, supporting multiple online provider connections |
 | Specification version | 1.0 |
 | Updated | 2026-10-06, Asia/Kuala_Lumpur |
-| Literature review cutoff | 2026-10-05; selected current sources, not an exhaustive review |
+| Literature review cutoff | 2026-10-06; selected primary method/evaluation sections in docs/literature_matrix.md, not an exhaustive review |
 | Source | Expanded from the supplied `COMPUTEFLOW_DEVELOPMENT_SPEC(1).md`, version 0.2-draft |
 | Current phase | P1/P2/P4 — offline controller and research console; research preparation incomplete |
 | Implementation status | Local mock workflows and compatible provider adapters checked offline; capped live verification pending; see docs/DEVELOPMENT_STATE.md and docs/TASKS.md |
-| Immediate next task | CF-049 verify clean local download/install, multiple provider setup and backup/restore; CF-003 literature review and CF-006 PostgreSQL verification remain parallel gates |
+| Immediate next task | CF-053 finish and validate the offline research package; see docs/RESEARCH_CHECKPOINT.md. CF-045 idempotency, CF-049 clone/platform acceptance, CF-003 baseline freeze and CF-006 PostgreSQL remain gates |
 | Research status | Proposed hypotheses; no benchmark results or proven novelty yet |
 
 ## Contents
@@ -886,8 +886,10 @@ Status vocabulary: `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DEFERRED`. Initial
 | CF-046 | P2 | Learned incremental-utility policy with held-out calibration | 026,027 | DEFERRED |
 | CF-047 | P2 | Optional OmniRoute passthrough adapter with actual-model traces | 021,003 | DEFERRED |
 | CF-048 | P2 | Workload-budget allocator and separate research protocol | 040 | DEFERRED |
-| CF-049 | P0 | Verify clean Git download, local install/start, multiple provider connections, and paired database/vault backup restore for the single-user self-hosted target | 002,020,029 | TODO |
+| CF-049 | P0 | Verify clean Git download, local install/start, multiple provider connections, and paired database/vault backup restore for the single-user self-hosted target | 002,020,029 | IN_PROGRESS |
 | CF-050 | P1 | Develop task-specific model quality estimates from independent outcomes and calibrate uncertainty on held-out workloads | 023,026,027 | TODO |
+| CF-051 | P1 | Decide license/distribution and supported platforms; versioned checksummed source release with final-revision CI provenance | 002,044,049 | TODO |
+| CF-052 | P1 | Local retention/deletion behavior for answers, traces, experiments, credentials and backups; preserve outstanding accounting and verify cleanup | 009,029,044 | TODO |
 
 No task becomes DONE without implementation/artifact path, validation evidence and an updated session entry. Promote deferred work only through a recorded scope decision.
 
@@ -1019,7 +1021,7 @@ as DONE and leave the exact next task in DEVELOPMENT_STATE.md.
 
 ## 21. Live project state and handoff
 
-The snapshot below preserves the initial planning state. Current verified engineering progress, remaining gates, and next tasks are maintained in `docs/DEVELOPMENT_STATE.md`, `docs/TASKS.md`, and `docs/SESSION_LOG.md`. The dashboard and adaptive mock controller are running locally; research experiments EXP-001–009 remain NOT RUN.
+The snapshot below preserves the initial planning state. Current verified engineering progress, remaining gates, and next tasks are maintained in `docs/DEVELOPMENT_STATE.md`, `docs/TASKS.md`, and `docs/SESSION_LOG.md`. Isolated test servers are stopped after acceptance; start the app using README commands. Research experiments EXP-001–009 remain NOT RUN.
 
 ```yaml
 project: ComputeFlow
@@ -1101,11 +1103,11 @@ Initial session: source specification reviewed; selected primary references chec
 
 ### Engineering MVP
 
-- [ ] Repository instructions and current state files exist.
-- [ ] Offline mock request executes through API→planner→ledger→executor→trace.
-- [ ] Model/token/call/deadline rules are validated with explicit uncertainty semantics.
-- [ ] Durable request inspection and bounded cancellation/recovery work.
-- [ ] Minimal dashboard displays actual execution and budget data.
+- [x] Repository instructions and current state files exist.
+- [x] Offline mock request executes through API→planner→ledger→executor→trace.
+- [x] Model/token/call/deadline rules are validated with explicit uncertainty semantics in offline tests.
+- [x] Durable request inspection and bounded cancellation/recovery work in the tested single-process SQLite deployment.
+- [x] Minimal dashboard displays actual execution and budget data.
 
 ### Research-grade system
 
@@ -1147,3 +1149,23 @@ Checked on 2026-10-05. Use primary documents and official repositories; inspect 
 - **[R11] EvalPlus contributors.** [Official EvalPlus repository](https://github.com/evalplus/evalplus). Verify harness revision, evaluator isolation and dataset/license terms.
 
 **Project principle:** Build the smallest end-to-end system that can produce trustworthy evidence; preserve the evidence and development state as carefully as the code.
+
+
+### 2026-10-18 owner direction and implementation checkpoint
+
+Prioritize connected-model prompt routing by cost/priority; additional dataset training follows later. CF-045 adds durable buffered-chat idempotency and receipt/budget fixes. The 320-action fitting collection is complete; its later policy comparison halted at 25/200 rows with one unknown-usage failure. No held-out result or journal readiness. Next: CF-054 native roles, bounded context and conversation storage/UI. Current evidence and later training contract: `docs/OPENFLOW_UPDATE_2026-10-18.md`.
+
+
+### 2026-11-03 CF-055 efficiency checkpoint
+
+Current owner request: research/release-informed model-code improvements. Feasible-reservation ranking, cold-start speed fallback and calibrated-selection artifact hashing improved offline; 202 tests pass. Current source revisions/releases/licenses/hashes and candidate research next task are documented in `docs/CF055_ROUTING_IMPROVEMENTS.md` and its source receipt. No dependency/model/data refresh selected, inference or study rewrite. Novelty and quality improvements remain unestablished; CF-050 full-method review and development replay design precede a new learned-policy revision. CF-054 remains separate product work.
+
+
+### 2026-11-03 CF-050 approved research continuation
+
+Owner approved the paired rescue/harm next step. Development protocol and source-method review recorded; isolated paired-gain estimation and one-continuation offline replay implemented with complete/disjoint panels, conservative support/bounds and unknown-usage reservation retention. Full suite 224 passed; only synthetic fitting/replay, no real quality/novelty or production-policy claim. Current report and exact next provenance/mapping/review task: `docs/CF050_METHOD_REVIEW_2026-11-03.md`. Existing study inputs, production routing, dependency locks and provider settings preserved; CF-050 remains IN_PROGRESS.
+
+
+### 2026-11-03 CF-056 dashboard prototype integration
+
+Owner requested dashboard access to the paired rescue/harm prototype. Research → Rescue & Harm (/paired-gain) now runs bounded synthetic reservation-backed replay with call/token controls and export. Protected API rejects arbitrary files/labels/live overrides. 241 offline tests, dashboard typecheck/build, eight existing browser checks and two new desktop/mobile checks pass. This is interactive synthetic testing; production live routing and research-validation gates are unchanged. See `docs/CF056_DASHBOARD_PAIRED_GAIN.md`; CF-050 real development validation/review remains next.

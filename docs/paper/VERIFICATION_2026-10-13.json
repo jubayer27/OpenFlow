@@ -1,0 +1,26 @@
+{
+  "date": "2026-10-13",
+  "backend_tests": 171,
+  "warnings": 1,
+  "provider_calls": 0,
+  "paid_spend_usd": 0,
+  "reanalysis_identical_exports": 5,
+  "historical_v1_byte_identical": false,
+  "historical_aggregate_metrics_equal": true,
+  "historical_difference": "Current analysis v2 adds completeness, diagnostics, and claim barriers; v1 outputs preserved.",
+  "synthetic_tasks_per_arm": 3,
+  "synthetic_observations": 78,
+  "study_grid_complete": true,
+  "claim_statuses": [
+    "inconclusive",
+    "inconclusive"
+  ],
+  "source_provenance": "Retained runner.py hash mismatch remains unresolved",
+  "source_hashes": {
+    "computeflow/controller.py": "c278f86616ed275e9c4a7d41a7b6fa70a00eaf92f3a6175a05406eba782c25f1",
+    "computeflow/research/quality.py": "d51b6420a6e3896494892a79a5a1b7376d7b9e4f6cb1225d47f7406798ce1526",
+    "computeflow/research/analysis.py": "d4cb5376a78f86a68e13d4933b84662f92702f1525cd1fb1efefdbb3b81b0f12"
+  },
+  "owner_paid_cap_usd": "2.00",
+  "configured_provider_connections": 0
+}

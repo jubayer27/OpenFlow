@@ -6,11 +6,20 @@ from datetime import UTC, datetime
 from threading import RLock
 
 from sqlalchemy import ForeignKey, Integer, String, Text, create_engine, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class ConversationRow(Base):
+    __tablename__ = "conversations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    data_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(40))
 
 
 class RequestRow(Base):
@@ -19,6 +28,15 @@ class RequestRow(Base):
     status: Mapped[str] = mapped_column(String(32))
     prompt_hash: Mapped[str] = mapped_column(String(64))
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40))
+
+
+class ChatIdempotencyRow(Base):
+    __tablename__ = "chat_idempotency"
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    request_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    response_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(String(40))
 
 
@@ -123,6 +141,48 @@ class Store:
             if config is not None:
                 session.add(ConfigRow(request_id=request_id, config_json=json.dumps(config)))
                 session.commit()
+
+    def has_chat_key(self, key_hash: str) -> bool:
+        with Session(self.engine) as session:
+            return session.get(ChatIdempotencyRow, key_hash) is not None
+
+    def claim_chat(self, key_hash: str, payload_hash: str) -> tuple[bool, dict]:
+        """Unique database claim precedes dispatch, including across Store instances.
+
+        An orphan claim is deliberately retained: a crash is not proof of no spend.
+        Raw keys and request bodies are never stored here.
+        """
+        with Session(self.engine) as session:
+            try:
+                session.add(ChatIdempotencyRow(
+                    key_hash=key_hash, payload_hash=payload_hash,
+                    created_at=datetime.now(UTC).isoformat(),
+                ))
+                session.commit()
+                claimed = True
+            except IntegrityError:
+                session.rollback()
+                claimed = False
+            row = session.get(ChatIdempotencyRow, key_hash)
+            if row is None:
+                raise RuntimeError("Idempotency claim could not be read")
+            return claimed, {
+                "payload_hash": row.payload_hash, "request_id": row.request_id,
+                "response": json.loads(row.response_json) if row.response_json else None,
+                "created_at": row.created_at,
+            }
+
+    def link_chat(self, key_hash: str, request_id: str) -> None:
+        with Session(self.engine) as session:
+            row = session.get(ChatIdempotencyRow, key_hash)
+            row.request_id = request_id
+            session.commit()
+
+    def finish_chat(self, key_hash: str, response: dict) -> None:
+        with Session(self.engine) as session:
+            row = session.get(ChatIdempotencyRow, key_hash)
+            row.response_json = json.dumps(response)
+            session.commit()
 
     def event(self, request_id: str, event_type: str, payload: dict) -> None:
         with self._lock, Session(self.engine) as session:

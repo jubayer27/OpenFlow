@@ -1,0 +1,70 @@
+{
+  "name": "NVIDIA NIM Research",
+  "kind": "compatible",
+  "base_url": "https://integrate.api.nvidia.com/v1",
+  "models": [
+    {
+      "alias": "nim-lightning-small",
+      "provider_model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "tier": "small",
+      "context_limit": 1000000,
+      "output_limit": 4096,
+      "input_micro_usd_per_1k": 0,
+      "output_micro_usd_per_1k": 0,
+      "price_source": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/build",
+      "price_checked_on": "2026-10-13",
+      "token_parameter": "max_tokens"
+    },
+    {
+      "alias": "nim-super-large",
+      "provider_model_id": "nvidia/nemotron-3-super-120b-a12b",
+      "tier": "large",
+      "context_limit": 1000000,
+      "output_limit": 4096,
+      "input_micro_usd_per_1k": 0,
+      "output_micro_usd_per_1k": 0,
+      "price_source": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b/build",
+      "price_checked_on": "2026-10-13",
+      "token_parameter": "max_tokens"
+    }
+  ],
+  "configuration_status": "Prepared in local browser form; not saved; awaiting owner credential entry",
+  "account_access": "not_checked",
+  "inference_tested": false,
+  "provider_calls_this_session": 0,
+  "sources": [
+    {
+      "url": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/build",
+      "file": "experiments/model-snapshots/nvidia-2026-10-13/lightning-build.html",
+      "sha256": "35807a6200fa6c07bc3575ad1b703d63df11489158c05fbfc5c29ca1fc87f29d",
+      "retrieved_on": "2026-10-13"
+    },
+    {
+      "url": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/modelcard",
+      "file": "experiments/model-snapshots/nvidia-2026-10-13/lightning-modelcard.html",
+      "sha256": "fbc5f6c04e1cb41701bd0b15be40312de043a5d89b0c18244aa7ef07fce951d1",
+      "retrieved_on": "2026-10-13"
+    },
+    {
+      "url": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b/build",
+      "file": "experiments/model-snapshots/nvidia-2026-10-13/super-build.html",
+      "sha256": "e5b3a6f63843860e799fccbff5611f0e6ade6bf83f3fd8fdbf0b0d302661cf74",
+      "retrieved_on": "2026-10-13"
+    },
+    {
+      "url": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b/modelcard",
+      "file": "experiments/model-snapshots/nvidia-2026-10-13/super-modelcard.html",
+      "sha256": "15da5173ed05362ab35352bc1f196ee751c7cec2c2431b6722e97673feebbe5b",
+      "retrieved_on": "2026-10-13"
+    }
+  ],
+  "pricing_basis": "Advertised free prototype endpoint, provisional marginal cash cost only; account credit/quota and billing eligibility not verified. No list-price/compute cost claim.",
+  "limits_note": "1,000,000 context is conservative interpretation of up to 1M. 4,096 output is a chosen local safety cap, not a provider maximum.",
+  "rationale": "Smaller/larger NVIDIA text candidates for exploratory pilot; not a measured quality ordering or frozen pool. Lightning model card lists version 1.0-preview; include as explicitly exploratory current candidate with availability/version drift recorded. Super selected instead of Ultra for a manageable first compatibility check, not a superiority claim.",
+  "model_licenses": {
+    "lightning": "OpenMDW v1.1",
+    "super": "NVIDIA Nemotron Open Model License"
+  },
+  "trial_terms": "https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf",
+  "remaining": "Owner configures credentials and metadata-checks availability; validate actual returned model, content/reasoning, usage and cancellation before research use."
+}

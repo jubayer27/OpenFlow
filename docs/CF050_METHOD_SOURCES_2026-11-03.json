@@ -1,0 +1,45 @@
+{
+  "verified_date": "2026-11-03",
+  "sources": [
+    {
+      "url": "https://arxiv.org/abs/2609.07786v1",
+      "revision": "2609.07786v1",
+      "sha256": "a550f2908e4af3de579a77efee56fd30e1453c25ba71cfea787567f4c490a96a",
+      "snapshot": "experiments/model-snapshots/cf050-method-review-2026-11-03/2609.07786v1-abs.html",
+      "license": "CC BY 4.0",
+      "publication_date": "2026-09-07",
+      "author_code_links": []
+    },
+    {
+      "url": "https://arxiv.org/html/2609.07786v1",
+      "revision": "2609.07786v1",
+      "sha256": "b90efae9444e5ec28aa8f63e394af021c88c722b0482c7de76a3a2c8017e6f91",
+      "snapshot": "experiments/model-snapshots/cf050-method-review-2026-11-03/2609.07786v1-html.html",
+      "license": "CC BY 4.0",
+      "publication_date": "2026-09-07",
+      "author_code_links": []
+    },
+    {
+      "url": "https://arxiv.org/abs/2610.18566v2",
+      "revision": "2610.18566v2",
+      "sha256": "98dc8468294c7de9065902f6818c5b552ac49dfa06e57d82df03b533ed85c78e",
+      "snapshot": "experiments/model-snapshots/cf050-method-review-2026-11-03/2610.18566v2-abs.html",
+      "license": "CC BY 4.0",
+      "publication_date": "2026-10-15",
+      "author_code_links": []
+    },
+    {
+      "url": "https://arxiv.org/html/2610.18566v2",
+      "revision": "2610.18566v2",
+      "sha256": "cef483361cf86cda9d3be5b40a143169dc27a04b476d7387a85f6a1504e635f6",
+      "snapshot": "experiments/model-snapshots/cf050-method-review-2026-11-03/2610.18566v2-html.html",
+      "license": "CC BY 4.0",
+      "publication_date": "2026-10-15",
+      "author_code_links": []
+    }
+  ],
+  "scope": "HTML full method/setup/results/limitations review; not upstream reproduction; no PDF verification",
+  "discrepancy": "SRR abstract page contains TBD values and author metadata differing from versioned HTML, whose full text reports numeric results. Preserve both; no empirical claim adopted.",
+  "code_status": "No author-linked implementation found in reviewed official pages or targeted title search; absence elsewhere not established. No code/checkpoint/dataset selected or copied; their licenses remain unverified.",
+  "protocol_sha256": "952de7ffa33f6fabd29d6febcc075659962fa1f123946b0f953c1ecd3f273057"
+}

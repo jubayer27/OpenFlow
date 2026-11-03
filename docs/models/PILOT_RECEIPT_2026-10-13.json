@@ -1,0 +1,179 @@
+{
+  "kind": "exploratory_development_pilot_not_main_results",
+  "date": "2026-10-13",
+  "models": 3,
+  "independent_tasks": 10,
+  "observations": 60,
+  "repeats": 1,
+  "grid_complete": true,
+  "all_pilot_split": true,
+  "reserved_test_tasks_executed": 0,
+  "source_archive_matches_run": true,
+  "sealed_bundle_valid": true,
+  "csv_arithmetic_matches": true,
+  "table": [
+    {
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "output_allowance": 512,
+      "independent_tasks": 10,
+      "successful": 0,
+      "numeric_answer_correct_any_terminal_diagnostic": 0,
+      "completed": 0,
+      "missing_final_answers": 10,
+      "median_ms": 5327.27,
+      "p95_ms": 11314.983499999998,
+      "unknown_usage_rows": 0,
+      "mean_total_tokens": 602.6,
+      "mean_output_tokens": 512,
+      "mean_reasoning_tokens": 512,
+      "recorded_price_estimate_usd": 0.0,
+      "cost_bases": {
+        "user_price_estimate": 10
+      },
+      "terminal_reasons": {
+        "static_policy_stopped:unsupported_provider_response": 9,
+        "provider_exceeded_reservation": 1
+      },
+      "reservation_violations": 1,
+      "controller_ms": 20.508999999999922
+    },
+    {
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "output_allowance": 2048,
+      "independent_tasks": 10,
+      "successful": 8,
+      "numeric_answer_correct_any_terminal_diagnostic": 8,
+      "completed": 8,
+      "missing_final_answers": 2,
+      "median_ms": 6642.985000000001,
+      "p95_ms": 18648.165499999996,
+      "unknown_usage_rows": 0,
+      "mean_total_tokens": 1085.5,
+      "mean_output_tokens": 994.9,
+      "mean_reasoning_tokens": 988.7,
+      "recorded_price_estimate_usd": 0.0,
+      "cost_bases": {
+        "user_price_estimate": 10
+      },
+      "terminal_reasons": {
+        "completed_unverified": 8,
+        "static_policy_stopped:unsupported_provider_response": 2
+      },
+      "reservation_violations": 0,
+      "controller_ms": 19.796999999999844
+    },
+    {
+      "model": "nvidia/nemotron-3-super-120b-a12b",
+      "output_allowance": 512,
+      "independent_tasks": 10,
+      "successful": 9,
+      "numeric_answer_correct_any_terminal_diagnostic": 9,
+      "completed": 9,
+      "missing_final_answers": 1,
+      "median_ms": 2824.44,
+      "p95_ms": 5654.302999999999,
+      "unknown_usage_rows": 0,
+      "mean_total_tokens": 367.5,
+      "mean_output_tokens": 276.9,
+      "mean_reasoning_tokens": 269.6,
+      "recorded_price_estimate_usd": 0.0,
+      "cost_bases": {
+        "user_price_estimate": 10
+      },
+      "terminal_reasons": {
+        "completed_unverified": 9,
+        "static_policy_stopped:unsupported_provider_response": 1
+      },
+      "reservation_violations": 0,
+      "controller_ms": 16.923000000000023
+    },
+    {
+      "model": "nvidia/nemotron-3-super-120b-a12b",
+      "output_allowance": 2048,
+      "independent_tasks": 10,
+      "successful": 10,
+      "numeric_answer_correct_any_terminal_diagnostic": 10,
+      "completed": 10,
+      "missing_final_answers": 0,
+      "median_ms": 2454.785,
+      "p95_ms": 12136.419499999998,
+      "unknown_usage_rows": 0,
+      "mean_total_tokens": 403.6,
+      "mean_output_tokens": 313,
+      "mean_reasoning_tokens": 305.7,
+      "recorded_price_estimate_usd": 0.0,
+      "cost_bases": {
+        "user_price_estimate": 10
+      },
+      "terminal_reasons": {
+        "completed_unverified": 10
+      },
+      "reservation_violations": 0,
+      "controller_ms": 15.966000000000008
+    },
+    {
+      "model": "openai/gpt-oss-20b",
+      "output_allowance": 512,
+      "independent_tasks": 10,
+      "successful": 9,
+      "numeric_answer_correct_any_terminal_diagnostic": 9,
+      "completed": 9,
+      "missing_final_answers": 1,
+      "median_ms": 781.8199999999999,
+      "p95_ms": 1031.5594999999998,
+      "unknown_usage_rows": 0,
+      "mean_total_tokens": 403.8,
+      "mean_output_tokens": 262.5,
+      "mean_reasoning_tokens": 251.7,
+      "recorded_price_estimate_usd": 0.000902,
+      "cost_bases": {
+        "user_price_estimate": 10
+      },
+      "terminal_reasons": {
+        "completed_unverified": 9,
+        "provider_exceeded_reservation": 1
+      },
+      "reservation_violations": 1,
+      "controller_ms": 16.724
+    },
+    {
+      "model": "openai/gpt-oss-20b",
+      "output_allowance": 2048,
+      "independent_tasks": 10,
+      "successful": 9,
+      "numeric_answer_correct_any_terminal_diagnostic": 9,
+      "completed": 9,
+      "missing_final_answers": 1,
+      "median_ms": 717.7149999999999,
+      "p95_ms": 1979.6994999999984,
+      "unknown_usage_rows": 0,
+      "mean_total_tokens": 544.2,
+      "mean_output_tokens": 402.9,
+      "mean_reasoning_tokens": 392.1,
+      "recorded_price_estimate_usd": 0.001323,
+      "cost_bases": {
+        "user_price_estimate": 10
+      },
+      "terminal_reasons": {
+        "completed_unverified": 9,
+        "provider_exceeded_reservation": 1
+      },
+      "reservation_violations": 1,
+      "controller_ms": 15.99399999999999
+    }
+  ],
+  "authorized_paid_cap_usd": "2.00",
+  "total_admitted_usd": "0.150",
+  "remaining_uncommitted_admission_usd": "1.850",
+  "recorded_pilot_price_estimate_usd": 0.002225,
+  "recorded_smoke_price_estimate_usd": 2.4e-05,
+  "actual_cash_billing_verified": false,
+  "limitations": [
+    "Small development sample: descriptive observations only, no ranking or confirmatory claim",
+    "No trained/calibrated controller or published-baseline comparison in this pilot",
+    "Price-based estimates are not verified cash charges; free trial quota is not unlimited",
+    "Unsupported response classification can conflate reasoning-only exhaustion with provider failure",
+    "Independent scorer/source/semantic-overlap review remains open",
+    "The fresh pilot source archive matches; historical synthetic runner mismatch remains separate and unresolved"
+  ]
+}

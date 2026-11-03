@@ -1,0 +1,85 @@
+{
+  "account_access_verified": false,
+  "alternate_flagship": {
+    "model_id": "gpt-6-astra",
+    "official_page": "https://developers.openai.com/api/docs/models/gpt-6-astra.md",
+    "selected": false,
+    "standard_short_context_usd_per_million_tokens": {
+      "input": "10.00",
+      "output": "50.00"
+    }
+  },
+  "api_compatibility": "Official docs list text Chat Completions support for both proposed models; Responses recommended for tools. Current app only implements buffered Chat Completions; no live validation",
+  "documentation_snapshot_local_path": "experiments/model-snapshots/openai-2026-10-07",
+  "documentation_source_sha256": {
+    "astra": "b7c19b3bb89e87a392a0f3f8b732c5e7c9f0bf558cbe3022c491575a947fcef8",
+    "luna": "efb95e473a811ad36452a8b5f560e820b8b03bde18a9a462ba3b18348630d87f",
+    "models": "150ad20e855e44ccb861e945a1d55ecc9746d615205810160b5790bad2d02344",
+    "pricing": "0d9fb6b240209bb7b5a05d1d6ce0b8a796e0924b7e34c5ab183a3f1f890febe6",
+    "sol": "1d9758e64a86c1f5445a2bbee51e20132400fe80b71a41c4ec2e3a8a42caeb74"
+  },
+  "immutable_dated_model_snapshot_ids": null,
+  "pending": [
+    "account access/rate limits",
+    "owner/model-pair decision",
+    "reasoning settings and output allowances",
+    "cache-write/context/region/usage accounting",
+    "checkpoint/embedding RouteLLM adaptation",
+    "independent review and source freeze"
+  ],
+  "price_scope": "Standard processing, short context, base rates; other processing/context/region/tool/cache charges must be reviewed separately",
+  "pricing_source": "https://developers.openai.com/api/docs/pricing.md",
+  "proposed_pair": [
+    {
+      "context_tokens": 1050000,
+      "max_input_tokens": 922000,
+      "max_output_tokens": 128000,
+      "model_id": "gpt-6-luna",
+      "official_page": "https://developers.openai.com/api/docs/models/gpt-6-luna.md",
+      "reasoning_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "role": "lower-cost candidate",
+      "standard_short_context_usd_per_million_tokens": {
+        "cache_write": "0.125",
+        "cached_input": "0.01",
+        "input": "0.10",
+        "output": "0.50"
+      }
+    },
+    {
+      "context_tokens": 1050000,
+      "max_input_tokens": 922000,
+      "max_output_tokens": 128000,
+      "model_id": "gpt-6.1-sol",
+      "official_page": "https://developers.openai.com/api/docs/models/gpt-6.1-sol.md",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "role": "stronger candidate; task quality not measured yet",
+      "standard_short_context_usd_per_million_tokens": {
+        "cache_write": "2.50",
+        "cached_input": "0.10",
+        "input": "2.00",
+        "output": "10.00"
+      }
+    }
+  ],
+  "provider": "OpenAI direct API",
+  "provider_calls": 0,
+  "provider_selected_by_owner": true,
+  "snapshot_note": "Fetched model pages list the named IDs, with no dated version IDs; do not invent a stronger immutability guarantee",
+  "spend_authorization": null,
+  "status": "DRAFT_NOT_FROZEN_NOT_SPEND_AUTHORIZED",
+  "verified_on": "2026-10-07",
+  "version": "openai-model-selection-draft-v1"
+}

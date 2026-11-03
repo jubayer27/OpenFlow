@@ -4,7 +4,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class AccountingMode(StrEnum):
@@ -57,16 +57,25 @@ class ComputeBudget(BaseModel):
         return value
 
 
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(min_length=1, max_length=100_000)
+
+
 class ExecuteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     prompt: str = Field(min_length=1, max_length=100_000)
+    messages: list[ChatMessage] | None = Field(default=None, min_length=1, max_length=100)
     constraints: ComputeBudget = Field(default_factory=ComputeBudget)
     policy: str = "computeflow-v0"
     routing_priority: Literal["balanced", "cost", "speed", "quality"] = "balanced"
     metadata: dict[str, Any] = Field(default_factory=dict)
     model_pool: list[str] | None = None
     expected_format: Literal["text", "json"] = "text"
+    task_family: Literal["general", "math", "extraction", "coding"] | None = None
     execution_mode: Literal["mock", "live"] = "mock"
     mock_scenario: Literal[
         "success",
@@ -78,12 +87,18 @@ class ExecuteRequest(BaseModel):
         "failure",
     ] = "success"
 
+    @model_validator(mode="after")
+    def consistent_messages(self):
+        if self.messages is not None and self.prompt != context_text(self.messages):
+            raise ValueError("prompt must equal the canonical complete message context")
+        return self
 
-class ChatMessage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
-    role: Literal["system", "user", "assistant"]
-    content: str = Field(min_length=1, max_length=100_000)
+def context_text(messages: list[ChatMessage]) -> str:
+    # JSON escaping makes role/content boundaries unambiguous for hashing and
+    # estimation. This is an estimate, not a provider tokenizer guarantee.
+    import json
+    return json.dumps([m.model_dump() for m in messages], ensure_ascii=False, separators=(",", ":"))
 
 
 class ChatComputeOptions(BaseModel):
@@ -147,6 +162,7 @@ class ModelDescriptor(BaseModel):
     synthetic: bool = True
     provider_model_id: str | None = None
     token_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    input_token_overhead: int = Field(default=256, ge=0, le=100_000)
 
 
 class Usage(BaseModel):
@@ -176,6 +192,10 @@ class Plan(BaseModel):
     latency_observation_count: int | None = None
     estimate_status: str = "synthetic_mock"
     verification: str = "none"
+    quality_hat: float | None = None
+    quality_lower: float | None = None
+    quality_upper: float | None = None
+    calibration_revision: str | None = None
     rejected_alternatives: list[dict[str, str]] = Field(default_factory=list)
 
 
@@ -190,6 +210,7 @@ class PolicyConfig(BaseModel):
         "always_large",
         "cascade",
         "model_only",
+        "calibrated",
     ] = "adaptive"
     small_threshold: float = Field(default=0.3, ge=0, le=1)
     large_threshold: float = Field(default=0.7, ge=0, le=1)
@@ -197,6 +218,14 @@ class PolicyConfig(BaseModel):
     adaptive_tokens: bool = True
     verification_enabled: bool = True
     escalation_enabled: bool = True
+    escalation_output_allowance: int | None = Field(default=None, ge=1, le=32768)
+    quality_artifact_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    quality_cost_weight_per_usd: float = Field(default=1.0, ge=0, allow_inf_nan=False)
+    quality_token_weight_per_1k: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    minimum_quality_gain: float = Field(default=0.01, ge=0, le=1)
+    quality_target: float = Field(default=0.9, ge=0, le=1)
+    uncertainty_enabled: bool = True
+    verification_mode: Literal["always", "selective"] = "always"
 
     @field_validator("large_threshold")
     @classmethod
@@ -209,6 +238,8 @@ class PolicyConfig(BaseModel):
 class UtilityEstimate(BaseModel):
     validity: Literal["valid", "invalid", "unchecked"]
     quality_hat: float | None = None
+    quality_lower: float | None = None
+    quality_upper: float | None = None
     uncertainty: float = 1.0
     calibration_revision: str | None = None
     signal: str

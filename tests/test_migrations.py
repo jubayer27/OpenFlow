@@ -15,9 +15,11 @@ def test_initial_migration_creates_empty_development_database(tmp_path, monkeypa
         "trace_events",
         "experiments",
         "provider_connections",
+        "chat_idempotency",
+        "conversations",
     }.issubset(set(inspect(engine).get_table_names()))
     with engine.connect() as connection:
         assert (
             connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0002"
+            == "0004"
         )

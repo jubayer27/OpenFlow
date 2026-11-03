@@ -27,7 +27,9 @@ def validate_endpoint(value: str) -> str:
     parsed = urlsplit(value)
     hosts = {
         h.strip()
-        for h in os.getenv("COMPUTEFLOW_PROVIDER_HOSTS", "openrouter.ai,api.groq.com").split(",")
+        for h in os.getenv(
+            "COMPUTEFLOW_PROVIDER_HOSTS", "openrouter.ai,api.groq.com,integrate.api.nvidia.com"
+        ).split(",")
         if h.strip()
     }
     if (
@@ -60,6 +62,7 @@ class ConnectionModel(BaseModel):
     token_parameter: str = Field(
         default="max_tokens", pattern=r"^(max_tokens|max_completion_tokens)$"
     )
+    input_token_overhead: int = Field(default=256, ge=0, le=100_000)
 
     @model_validator(mode="after")
     def valid_limits(self):
@@ -212,6 +215,7 @@ def configured_models(store: Store) -> tuple[ModelDescriptor, ...]:
             enabled=connection["enabled"],
             synthetic=False,
             token_parameter=model["token_parameter"],
+            input_token_overhead=model.get("input_token_overhead", 256),
         )
         for connection in list_connections(store)
         for model in connection["model_config"]

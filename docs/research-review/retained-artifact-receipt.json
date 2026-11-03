@@ -1,0 +1,44 @@
+{
+  "version": "retained-artifact-review-v1",
+  "synthetic": true,
+  "consistency_checks": {
+    "protocol_matches_run": true,
+    "collection_protocol_matches": true,
+    "dataset_manifest_matches_run": true,
+    "collection_dataset_matches": true,
+    "public_tasks_and_private_labels": true,
+    "model_pool_matches_quality": true,
+    "quality_matches_run": true,
+    "quality_matches_dataset": true,
+    "collection_stage_and_complete": true,
+    "collection_has_no_test_rows": true,
+    "fitting_rows_match_artifact": true,
+    "quality_refit_matches": true,
+    "score_and_task_replay_matches": true,
+    "held_out_task_set_matches": true,
+    "no_fitting_test_ids": true,
+    "source_manifest_identity": true,
+    "retained_source_archive_matches": false
+  },
+  "all_consistent": false,
+  "observations_replayed": 78,
+  "score_identity_mismatches": 0,
+  "unknown_task_rows": 0,
+  "split_counts": {
+    "train": 3,
+    "calibration": 3,
+    "pilot": 1,
+    "test": 3
+  },
+  "source_missing": [],
+  "source_changed": [
+    "computeflow/research/runner.py"
+  ],
+  "source_archive_sha256": "f2e2ec5eaed8643051882763696cd85b9d644c8a679fca8dc21f8ddd1b456c98",
+  "private_labels_sha256": "0076564020cd3c1fc24800ec49208e43d3be96fabf0f7474ba4b1d8ae51cc732",
+  "public_tasks_sha256": "a9141955291210185ea2224e018f83042834981f0619d34d959b902e2a784dd7",
+  "scorer_scope": "Replays the retained local scorer; not an independent scorer validation",
+  "authentication_status": "pending independent custodian/reviewer and official source evidence",
+  "paid_calls": 0,
+  "notice": "Consistency and refitting cannot authenticate origin, license, prices or scientific validity"
+}

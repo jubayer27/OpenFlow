@@ -11,10 +11,13 @@ import {
 } from "lucide-react";
 import { api, isTerminal, Model, Plan, Policy, PolicyConfig, RequestRecord, Result, shortId, TraceEvent, usd } from "../lib/api";
 import ProviderConnections from "./providers";
+import PairedGain from "./paired-gain";
+import Chat from "./chat";
 
 const navigation = [
   { section: "WORKSPACE", items: [
     { path: "", label: "Overview", icon: LayoutDashboard },
+    { path: "chat", label: "Chat", icon: Sparkles },
     { path: "playground", label: "Live Router", icon: Zap },
     { path: "requests", label: "Requests", icon: List },
   ] },
@@ -25,6 +28,7 @@ const navigation = [
   ] },
   { section: "RESEARCH", items: [
     { path: "budget-lab", label: "Budget Lab", icon: SlidersHorizontal },
+    { path: "paired-gain", label: "Rescue & Harm", icon: GitBranch },
     { path: "experiments", label: "Experiments", icon: FlaskConical },
     { path: "evidence", label: "Paper Evidence", icon: FileCheck2 },
     { path: "settings", label: "Settings", icon: Settings2 },
@@ -32,12 +36,14 @@ const navigation = [
 ];
 const titles: Record<string, [string, string]> = {
   "": ["Overview", "Your inference workspace, at a glance."],
+  chat: ["Chat", "Budgeted conversations with saved context and usage receipts."],
   playground: ["Live Router", "Watch a request become a budget-aware execution plan."],
   requests: ["Requests", "Inspect outcomes, resource usage, and every routing decision."],
   providers: ["Providers", "Manage the inference paths available to your controller."],
   models: ["Model Catalog", "Capabilities and frozen prices in the active model pool."],
   policies: ["Routing Policies", "Version the rules that decide when to spend more compute."],
   "budget-lab": ["Budget Lab", "Run the same task under three explicit resource envelopes."],
+  "paired-gain": ["Rescue & Harm", "Test when another model helps, harms, or should be skipped."],
   experiments: ["Experiments", "Compare policies through the same accounting harness."],
   evidence: ["Paper Evidence", "Connect research claims to reproducible observations."],
   traces: ["Trace Viewer", "The persisted event sequence is the authoritative execution timeline."],
@@ -93,7 +99,7 @@ export default function Console({ route }: { route: string[] }) {
       <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-only" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={20} /></button><span>Workspace</span><ChevronRight size={13} /><strong>{title}</strong></div><div className="topbar-right"><Badge tone="warning"><FlaskConical size={12} /> Local workspace</Badge><button className="icon-button" aria-label={light ? "Use dark theme" : "Use light theme"} onClick={() => setLight(!light)}>{light ? <Moon size={17} /> : <Sun size={17} />}</button><span className="avatar">JI</span></div></header>
       <main><div className="page-heading"><div><div className="eyebrow">COMPUTEFLOW / {page === "" ? "WORKSPACE" : "RESEARCH & ORCHESTRATION"}</div><h1>{route.length > 1 && page === "requests" ? "Request Inspector" : title}</h1><p>{subtitle}</p></div>{page === "" && <Link className="button primary" href="/playground"><Play size={15} /> Run a request</Link>}</div>
         <Notice error={health.error} />
-        {page === "" ? <Overview /> : page === "playground" ? <Playground /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
+        {page === "" ? <Overview /> : page === "playground" ? <Playground /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "chat" ? <Chat /> : page === "paired-gain" ? <PairedGain /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
         <footer><span>ComputeFlow · Budget-constrained runtime replanning</span><span>Execution mode shown per request · Quality not externally evaluated</span></footer>
       </main>
     </div>

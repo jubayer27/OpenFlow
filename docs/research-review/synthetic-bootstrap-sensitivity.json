@@ -1,0 +1,493 @@
+{
+  "synthetic": true,
+  "scientific_coverage_established": false,
+  "notice": "Exact enumeration checks the empirical resampling distribution only, not population coverage or real task independence. No actual pilot decisions.",
+  "comparisons": [
+    {
+      "budget": "low",
+      "seed": 42,
+      "draws": 200,
+      "expected_tail_draws": 1.25,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 43,
+      "draws": 200,
+      "expected_tail_draws": 1.25,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 44,
+      "draws": 200,
+      "expected_tail_draws": 1.25,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 42,
+      "draws": 2000,
+      "expected_tail_draws": 12.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 43,
+      "draws": 2000,
+      "expected_tail_draws": 12.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 44,
+      "draws": 2000,
+      "expected_tail_draws": 12.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 42,
+      "draws": 10000,
+      "expected_tail_draws": 62.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 43,
+      "draws": 10000,
+      "expected_tail_draws": 62.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "low",
+      "seed": 44,
+      "draws": 10000,
+      "expected_tail_draws": 62.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 42,
+      "draws": 200,
+      "expected_tail_draws": 1.25,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 43,
+      "draws": 200,
+      "expected_tail_draws": 1.25,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 44,
+      "draws": 200,
+      "expected_tail_draws": 1.25,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 42,
+      "draws": 2000,
+      "expected_tail_draws": 12.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 43,
+      "draws": 2000,
+      "expected_tail_draws": 12.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 44,
+      "draws": 2000,
+      "expected_tail_draws": 12.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 42,
+      "draws": 10000,
+      "expected_tail_draws": 62.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 43,
+      "draws": 10000,
+      "expected_tail_draws": 62.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    },
+    {
+      "budget": "high",
+      "seed": 44,
+      "draws": 10000,
+      "expected_tail_draws": 62.5,
+      "paired_tasks": 3,
+      "quality_ci": [
+        -1.0,
+        0.0
+      ],
+      "cost_ci": [
+        -2.9e-05,
+        0.0
+      ],
+      "exact_empirical_intervals": {
+        "quality": [
+          -0.9458333333333333,
+          0.0
+        ],
+        "cost_usd": [
+          -2.7429166666666668e-05,
+          0.0
+        ]
+      },
+      "constant_quality": false,
+      "constant_cost": false
+    }
+  ]
+}

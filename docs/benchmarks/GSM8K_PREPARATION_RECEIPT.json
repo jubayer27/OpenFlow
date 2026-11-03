@@ -1,0 +1,55 @@
+{
+  "active_local_package": "experiments/datasets/gsm8k-v2",
+  "attribution": "Cobbe et al., Training Verifiers to Solve Math Word Problems, 2021, arXiv:2110.14168",
+  "development_ids_excluded_for_test_group_overlap": [],
+  "duplicate_question_exclusions": [],
+  "earlier_local_draft": "gsm8k-v1 retained; superseded before any model execution by v2 decimal-only prompt/version checks",
+  "group_overlap_count": 0,
+  "group_rule": "NFKC/casefold/whitespace normalization with digit tokens masked; conservative exact-template grouping",
+  "license": "MIT; preserve upstream notice and dataset attribution; reviewer confirmation pending",
+  "preparation_source_sha256": "488b55998bfe4a01f2f1fefaef53a3c0a245c29a4afadc68682ef515e9ad2b1f",
+  "prepared_artifact_sha256": {
+    "LICENSE": "86bbb73e855821d7c401912fd4bf82e34313e6e3b6fd6f909f2b6cc9e209a53b",
+    "dataset.json": "85e4fc522390cf6ef9f05f0f7abf5a21e9ccc66e4f1d3cf5df89ada909f59991",
+    "labels.private.json": "e6c061e3cfe11407fd4fa3cf30fe4fd0ee9650a9f7f20f93e1c24cf3c83ad0d7",
+    "public.json": "2b5c217d5e2f85c907ae0859b8e14bb5523a84765a54960a4658e9bd94b2fdd1",
+    "split_mapping.json": "3a8d7af27d45d2182438d345d8cc1eca9d94f8d6684b5d7e22ebff3ff064ee57"
+  },
+  "provider_calls": 0,
+  "reference_scorer_source_sha256": "92069672eddc1d2ffeb5c50c3d5d2bfca312f90d725ccb59154e073a228c6a6d",
+  "remaining_review": [
+    "semantic near-duplicate/group audit",
+    "pretraining contamination/public test limitations",
+    "license/redistribution sign-off",
+    "independent scorer sign-off",
+    "pilot/main sample selection and freeze"
+  ],
+  "scorer_scope": "strict decimal final answer; fractions/units/scientific notation rejected; not the official GSM8K harness",
+  "scorer_source_sha256": "4edaa34844458fd17d8a5a39e771ec67f60fe44ff123b896bae8767f48d378da",
+  "seed": 42,
+  "source": "https://github.com/openai/grade-school-math",
+  "source_counts": {
+    "test": 1319,
+    "train": 7473
+  },
+  "source_file_sha256": {
+    "LICENSE": "86bbb73e855821d7c401912fd4bf82e34313e6e3b6fd6f909f2b6cc9e209a53b",
+    "README.md": "27e1676d572f2289210170ff6dbb8c2ef7d9f6950c0f08c978ea8ee6b39dca29",
+    "grade_school_math/data/test.jsonl": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14",
+    "grade_school_math/data/train.jsonl": "17f347dc51477c50d4efb83959dbb7c56297aba886e5544ee2aaed3024813465"
+  },
+  "source_repository_status": "archived; latest official HEAD verified at acquisition",
+  "source_revision": "3101c7d5072418e28b9008a6636bde82a006892c",
+  "split_counts": {
+    "calibration": 1493,
+    "pilot": 756,
+    "test": 1319,
+    "train": 5224
+  },
+  "split_mapping_sha256": "84fc0502b68e875a979b4689dc7eecee8ad1085b9c9e5c2f9860ec743c1fdb6d",
+  "split_rule": "official test retained; source train groups assigned 70/20/10 by SHA-256 modulo 10; proportions approximate",
+  "status": "DRAFT_NOT_STUDY_FROZEN",
+  "test_access": "labels parsed only for preparation/validation; no generated test responses or model evaluation",
+  "verified_on": "2026-10-07",
+  "version": "gsm8k-preparation-v1"
+}

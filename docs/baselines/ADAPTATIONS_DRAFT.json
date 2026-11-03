@@ -1,0 +1,94 @@
+{
+  "fairness_rules": [
+    "identical tasks/scorer/served pool and permitted actions",
+    "charge all embeddings/verifiers/retries/failures",
+    "report training/collection expense separately",
+    "no test-label threshold/model selection",
+    "infeasible action abstains under matching caps; report adaptations",
+    "two-model pair and broader pool comparisons clearly separated"
+  ],
+  "independent_sign_off": null,
+  "methods": [
+    {
+      "adaptations_pending": [
+        "GSM8K decimal-only response convention",
+        "current served model pair",
+        "per-request reservation caps vs routing threshold tradeoff"
+      ],
+      "adapter_status": "NOT_INTEGRATED",
+      "checkpoint": null,
+      "code_entry": "routellm/routers/routers.py:MatrixFactorizationRouter",
+      "decision": "Pre-answer strong/weak preference score compared with threshold; source uses >= boundary",
+      "method": "RouteLLM MF",
+      "model_pair": null,
+      "preserve": [
+        "learned MF score/checkpoint",
+        "declared scoring pair versus served pair",
+        "development-only threshold calibration"
+      ],
+      "required_artifacts": [
+        "checkpoint revision/license",
+        "embedding source/revision/terms",
+        "actual weak/strong model mapping",
+        "calibration receipt",
+        "routing overhead cost/latency"
+      ],
+      "threshold": null
+    },
+    {
+      "adaptations_pending": [
+        "GSM8K numeric scoring/workload",
+        "model pool and verifier generation",
+        "reservation-backed action adapter"
+      ],
+      "adapter_status": "NOT_INTEGRATED",
+      "code_entry": "automix/automix_methods.py:POMDPSimple/GreedyPOMDP",
+      "decision": "Post-answer self-verification and POMDP/meta-verification; threshold-only policy is an ablation, not full AutoMix",
+      "fitted_policy": null,
+      "method": "AutoMix",
+      "model_pool": null,
+      "preserve": [
+        "self-verification protocol",
+        "fit POMDP categories/observation distributions on development only",
+        "meta-verification/action-selection logic"
+      ],
+      "required_artifacts": [
+        "generation/verifier prompt templates",
+        "development scored outputs/transition fit",
+        "chosen POMDP policy/settings",
+        "all verifier/retry costs"
+      ],
+      "verifier": null
+    },
+    {
+      "adaptations_pending": [
+        "expected-cost objective vs hard per-request reservation limits",
+        "GSM8K decimal scorer",
+        "dynamic invocation after each response"
+      ],
+      "adapter_status": "NOT_INTEGRATED",
+      "code_entry": "src/selection/cascade_router.py:CascadeRouter",
+      "decision": "Quality/cost estimators, learned tradeoff and conditional sequential model selection",
+      "fitted_estimators": null,
+      "method": "Cascade Routing",
+      "model_pool": null,
+      "preserve": [
+        "quality/cost estimator interfaces",
+        "uncertainty/configuration",
+        "lambda/gamma fitting and stopping",
+        "answer-selection policy"
+      ],
+      "required_artifacts": [
+        "development fitted quality/cost estimates",
+        "lambda/gamma fit receipts",
+        "model ordering/pool",
+        "conditional answer selection/accounting"
+      ],
+      "tradeoff_parameters": null
+    }
+  ],
+  "owner_spend_authorization": null,
+  "provider_calls": 0,
+  "status": "NOT_FROZEN_NOT_EXECUTABLE",
+  "version": "baseline-adaptations-draft-v1"
+}

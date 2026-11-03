@@ -1,0 +1,251 @@
+{
+  "golden_disagreements": 0,
+  "notice": "Only synthetic golden examples are included here; no benchmark labels or generated research results. Fractions, units and scientific notation rejected under declared decimal-only prompt policy. Not official GSM8K harness scoring.",
+  "reference_scorer_sha256": "92069672eddc1d2ffeb5c50c3d5d2bfca312f90d725ccb59154e073a228c6a6d",
+  "reviewer_status": "Separate implementation by same assistant; independent human/scorer sign-off pending",
+  "runtime_scorer_sha256": "4edaa34844458fd17d8a5a39e771ec67f60fe44ff123b896bae8767f48d378da",
+  "source_label_disagreements": 0,
+  "source_labels_checked": 8792,
+  "synthetic_golden_cases": [
+    {
+      "answer": "42",
+      "expected": 1,
+      "label": "42",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "-12.5",
+      "expected": 1,
+      "label": "-12.50",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "+42",
+      "expected": 1,
+      "label": "42",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "0.50",
+      "expected": 1,
+      "label": ".5",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "5.",
+      "expected": 1,
+      "label": "5",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "-0",
+      "expected": 1,
+      "label": "0",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "1,234.50",
+      "expected": 1,
+      "label": "1234.5",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "12,345,678",
+      "expected": 1,
+      "label": "12345678",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": " reason 2 + 3\n#### 5 ",
+      "expected": 1,
+      "label": "5",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "00042",
+      "expected": 1,
+      "label": "42",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "wrong #### 7\n#### 42",
+      "expected": 1,
+      "label": "42",
+      "reference_score": 1,
+      "runtime_score": 1
+    },
+    {
+      "answer": "1,2",
+      "expected": 0,
+      "label": "12",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "12,34",
+      "expected": 0,
+      "label": "1234",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "1,,000",
+      "expected": 0,
+      "label": "1000",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "1234,567",
+      "expected": 0,
+      "label": "1234567",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "1/2",
+      "expected": 0,
+      "label": "0.5",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "3/0",
+      "expected": 0,
+      "label": "3",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "42 kg",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "$42",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "50%",
+      "expected": 0,
+      "label": "50",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "4e1",
+      "expected": 0,
+      "label": "40",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "NaN",
+      "expected": 0,
+      "label": "0",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "Infinity",
+      "expected": 0,
+      "label": "0",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "42 or 43",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "The answer is 42",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "reason 42\n####",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": ".",
+      "expected": 0,
+      "label": "0",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "",
+      "expected": 0,
+      "label": "0",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": null,
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "--42",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "\u0664\u0662",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "41",
+      "expected": 0,
+      "label": "42",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "1 000",
+      "expected": 0,
+      "label": "1000",
+      "reference_score": 0,
+      "runtime_score": 0
+    },
+    {
+      "answer": "0.5001",
+      "expected": 0,
+      "label": ".5",
+      "reference_score": 0,
+      "runtime_score": 0
+    }
+  ],
+  "verified_on": "2026-10-07",
+  "version": "decimal-final-scorer-validation-v1"
+}

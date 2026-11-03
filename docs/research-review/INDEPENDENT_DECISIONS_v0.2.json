@@ -1,0 +1,19 @@
+{
+  "version": "independent-review-decisions-v0.2",
+  "status": "not_reviewed",
+  "decisions": [],
+  "required_scopes": ["dataset_scorer", "methods_baselines", "statistics"],
+  "decision_record_fields": [
+    "reviewer_name",
+    "reviewer_affiliation",
+    "reviewed_on",
+    "independent_of_author_and_assistant",
+    "scope",
+    "decision",
+    "protocol_sha256",
+    "source_sha256",
+    "development_report_sha256",
+    "conditions_and_rationale"
+  ],
+  "notice": "No independent reviewer has approved this study. Do not fabricate identities, signatures or decisions. Approval must refer to the exact reviewed artifacts; internal checks are not external authentication."
+}

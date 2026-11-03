@@ -22,12 +22,14 @@ class RequestService:
         self.started: set[str] = set()
         self.cancelled: set[str] = set()
 
-    def submit(self, request: ExecuteRequest) -> tuple[str, asyncio.Task]:
+    def submit(
+        self, request: ExecuteRequest, initial_output_allowance: int | None = None,
+    ) -> tuple[str, asyncio.Task]:
         if len(self.tasks) >= 32:
             raise RuntimeError("Request queue is full")
         request_id = create_request(request, self.store)
         started = time.monotonic()
-        task = asyncio.create_task(self._run(request_id, request, started))
+        task = asyncio.create_task(self._run(request_id, request, started, initial_output_allowance))
         self.tasks[request_id] = task
         task.add_done_callback(lambda completed: self._completed(request_id, completed))
         return request_id, task
@@ -38,13 +40,19 @@ class RequestService:
             # Consume failed background tasks without printing sensitive exception contents.
             logger.error("Request worker could not persist a terminal result: %s", request_id)
 
-    async def _run(self, request_id: str, request: ExecuteRequest, started: float) -> ExecuteResult:
+    async def _run(
+        self, request_id: str, request: ExecuteRequest, started: float,
+        initial_output_allowance: int | None = None,
+    ) -> ExecuteResult:
         self.started.add(request_id)
         try:
             if request_id in self.cancelled:
                 raise asyncio.CancelledError
             async with self.semaphore:
-                return await execute(request, self.store, request_id, started)
+                return await execute(
+                    request, self.store, request_id, started,
+                    initial_output_allowance=initial_output_allowance,
+                )
         except asyncio.CancelledError:
             return self._terminal(request_id, request, started, "cancelled")
         except Exception:  # noqa: BLE001 - persist safe failure, never exception text or secrets.

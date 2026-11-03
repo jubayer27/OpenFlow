@@ -1,0 +1,51 @@
+{
+  "notice": "Public official pages; not proof of immutable served weights or account billing.",
+  "sources": [
+    {
+      "bytes": 322161,
+      "http_status": 200,
+      "name": "lightning-build",
+      "resolved_url": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/build",
+      "retrieved_at_utc": "2026-10-15T01:47:13.042560+00:00",
+      "sha256": "1c410200c098e215869fd5d8817e66a9ef97adc721de671699ee89bcecd21c4e",
+      "url": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/build"
+    },
+    {
+      "bytes": 448582,
+      "http_status": 200,
+      "name": "lightning-card",
+      "resolved_url": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/modelcard",
+      "retrieved_at_utc": "2026-10-15T01:47:23.004245+00:00",
+      "sha256": "7f41359cb26595cd028afbe90330eb0080837dba223fbf1a2bd504a3ee442097",
+      "url": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/modelcard"
+    },
+    {
+      "bytes": 305227,
+      "http_status": 200,
+      "name": "super-build",
+      "resolved_url": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b/build",
+      "retrieved_at_utc": "2026-10-15T01:47:32.583584+00:00",
+      "sha256": "9efef9ef43e092580d5052992f8e7f830fa75ea13cd02250c30c353628ca46c7",
+      "url": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b/build"
+    },
+    {
+      "bytes": 495835,
+      "http_status": 200,
+      "name": "super-card",
+      "resolved_url": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b/modelcard",
+      "retrieved_at_utc": "2026-10-15T01:47:42.649875+00:00",
+      "sha256": "ade164fec0d321cb4e844d77f457188e303a72f0eb3b61c01e5625db11ecf89a",
+      "url": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b/modelcard"
+    },
+    {
+      "bytes": 131229,
+      "http_status": 200,
+      "name": "nim-lightning-guide",
+      "resolved_url": "https://docs.nvidia.com/nim/large-language-models/2.0.10/get-started/advanced/get-started-nemotron-3.5-lightning.html",
+      "retrieved_at_utc": "2026-10-15T01:47:43.280201+00:00",
+      "sha256": "9abb409bbd6b7f7a0b21b6300612e408558a76c461698526e0038c8c5f3ff3d1",
+      "url": "https://docs.nvidia.com/nim/large-language-models/2.0.10/get-started/advanced/get-started-nemotron-3.5-lightning.html"
+    }
+  ],
+  "verified_on": "2026-10-15"
+}

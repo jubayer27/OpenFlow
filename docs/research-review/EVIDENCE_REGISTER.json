@@ -1,0 +1,18 @@
+{
+  "version": "reviewed-evidence-register-v1",
+  "status": "INCOMPLETE",
+  "paid_calls": 0,
+  "spending_authorized_by_this_document": false,
+  "items": [
+    {"kind": "historical synthetic run/source", "status": "DISCREPANCY", "receipt": "retained-artifact-receipt.json", "issue": "recorded runner.py hash differs from retained archive and current file", "independent_reviewer": null},
+    {"kind": "real dataset release/license and grouped splits", "status": "MISSING", "artifact": null, "origin": null, "sha256": null, "reviewer": null},
+    {"kind": "private evaluator labels", "status": "REAL_DATA_MISSING_SYNTHETIC_CHECKED", "artifact": null, "custodian": null, "sha256": null, "reviewer": null},
+    {"kind": "independent scorer golden cases/disagreements", "status": "MISSING", "artifact": null, "sha256": null, "reviewer": null},
+    {"kind": "official real model/price/terms snapshots", "status": "MISSING", "artifact": null, "origin": null, "effective_date": null, "sha256": null, "reviewer": null},
+    {"kind": "executable published baseline adaptations", "status": "CANDIDATE_SOURCE_PINS_ONLY", "artifact": null, "license_and_checkpoint_receipt": null, "reviewer": null},
+    {"kind": "owner total spend authorization", "status": "MISSING", "max_cost_usd": null, "authorizer": null, "approved_on": null},
+    {"kind": "real pilot variance/accounting report", "status": "NOT_RUN", "artifact": null, "sha256": null, "reviewer": null},
+    {"kind": "domain-justified margin and pilot-informed power/sample size", "status": "MISSING", "artifact": null, "sha256": null, "reviewer": null},
+    {"kind": "signed immutable study freeze", "status": "NOT_FROZEN", "artifact": null, "sha256": null, "reviewer": null}
+  ]
+}

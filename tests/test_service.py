@@ -37,7 +37,7 @@ def test_cancel_before_dispatch_has_terminal_result(tmp_path, while_waiting):
 
 @pytest.mark.parametrize("reserved", [False, True])
 def test_unhandled_worker_error_is_safe_and_retains_reservation(tmp_path, monkeypatch, reserved):
-    async def fail(request, store, request_id, started):
+    async def fail(request, store, request_id, started, **kwargs):
         if reserved:
             ledger = DurableBudgetLedger(request.constraints, store, request_id)
             selected = plan(profile(request.prompt), request.constraints, MODELS)

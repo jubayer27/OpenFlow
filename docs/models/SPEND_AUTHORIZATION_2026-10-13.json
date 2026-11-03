@@ -1,0 +1,7 @@
+{
+  "version": "research-spend-authorization-v1",
+  "authorizer": "Project owner (current chat)",
+  "approved_on": "2026-10-13",
+  "scope": "OpenFlow/ComputeFlow paid-versus-free research testing using OpenAI paid API and available Groq/NVIDIA free services; aggregate cap shared across smoke, collection, pilot, evaluation and any retries. Exact protocol/model mapping pending; no dispatch until credentials, accounting and preview are ready.",
+  "max_cost_usd": "2.00"
+}

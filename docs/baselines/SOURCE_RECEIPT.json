@@ -1,0 +1,101 @@
+{
+  "latest_paper_versions": {
+    "automix": "https://arxiv.org/abs/2310.12963v5",
+    "cascade-routing": "https://arxiv.org/abs/2410.10347v3",
+    "routellm": "https://arxiv.org/abs/2406.18665v4"
+  },
+  "latest_paper_versions_verified_on": "2026-10-07",
+  "methods": [
+    {
+      "code_license": "Apache-2.0",
+      "execution_status": "NOT_INTEGRATED_NOT_REPRODUCED",
+      "files_sha256": {
+        "LICENSE": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+        "README.md": "380ebee5361b8a191d92091639bc2be08e258dd2b4404f804a680f343fa16f0c",
+        "pyproject.toml": "24970a1b800f0d7ac545a675f9033da1e31c3e6aba288268241f9c43dd0c63cf",
+        "routellm/calibrate_threshold.py": "bb0684e5437c56e1fa4eb69e1d84aa36d99ec9620962413adb45e6e99dff062d",
+        "routellm/controller.py": "a1dae3fffe46cb07d6dfb9daf30a1905b3a22f76ec13d1559a9ed22760483e92",
+        "routellm/routers/matrix_factorization/model.py": "81072b840e6dd389888e9f7a7198342693beab37b06aeab690083d67663da7ba",
+        "routellm/routers/routers.py": "2393da77f9049970f57dd6d8eada3cc68e99506b2a547e7662e7d2d56b5065b8"
+      },
+      "method": "routellm",
+      "origin": "https://github.com/lm-sys/RouteLLM",
+      "paper": "https://arxiv.org/abs/2406.18665",
+      "remaining": [
+        "paper/code-version alignment",
+        "dependency environment lock and compatibility",
+        "checkpoint/data/embedding-model licenses",
+        "model-pool-specific training/adaptation",
+        "development-only thresholds",
+        "full router/verifier/provider cost accounting",
+        "reservation-backed runner adapter and offline trace checks",
+        "independent sign-off"
+      ],
+      "revision": "0b64fdafe049e596a3f5657c219329f24af24198"
+    },
+    {
+      "code_license": "Apache-2.0",
+      "execution_status": "NOT_INTEGRATED_NOT_REPRODUCED",
+      "files_sha256": {
+        "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "README.md": "8f5837b153dc1259b8cfc6b6786fb8178cb905194cf9c643174227aca11f1598",
+        "automix/automix_methods.py": "3b2f294b39a182b89d43f3f81c9e19a257e91fc3cf6b89510e27aee883f2f766",
+        "automix/main.py": "0d8ee49439692ddbd2e2727f63a2709705b030b88275cbc7766de404cdc23c21",
+        "requirements.txt": "6aafe77dbf1c5cfe8d7d90246982df913c509caa727fd3b4253caa5e7be61ea9",
+        "setup.py": "868d88dde4db3df2e2c4eb1b194f5b04e1affd2f4a1dab344ded442b51a50ee3"
+      },
+      "method": "automix",
+      "origin": "https://github.com/automix-llm/automix",
+      "paper": "https://arxiv.org/abs/2310.12963",
+      "remaining": [
+        "paper/code-version alignment",
+        "dependency environment lock and compatibility",
+        "checkpoint/data/embedding-model licenses",
+        "model-pool-specific training/adaptation",
+        "development-only thresholds",
+        "full router/verifier/provider cost accounting",
+        "reservation-backed runner adapter and offline trace checks",
+        "independent sign-off"
+      ],
+      "revision": "531af3ee3c4e4f4a53da1ffbc91dec4d6bb73781"
+    },
+    {
+      "code_license": "Apache-2.0",
+      "execution_status": "NOT_INTEGRATED_NOT_REPRODUCED",
+      "files_sha256": {
+        "LICENSE": "dab838f5ce6387d39d3bd6b00e952beaa31a3a7aa1cde9ecb2bd4483af5852cc",
+        "README.md": "ae2f66bd5c7258d8a65b5da4807e9a2e57257dd354934ac8e338b0ccab61e8ad",
+        "pyproject.toml": "5e0e7dbf172db4a6493e4de32ff7a7e85807d24789b6bb354045d71e57447f7d",
+        "requirements.txt": "d7c347e9ca22084ce095f7bf81c837e16e706ab3722a54a0144231397d51d9b6",
+        "src/selection/api.py": "09382ade850ce0bf7e8b22dceb71b18032228ce250b2b96658ec8ce5e21313a2",
+        "src/selection/baseline_cascader.py": "0fb8763b29251f9b3ab026b6311bb11a215e042789316dd821d3c5d034b0ce15",
+        "src/selection/cascade_router.py": "bcd651f684b4aa44c80a3d8cab6c4ac6640eaa17c6d8187e4a4cbccbd46b3397",
+        "src/selection/cost_computer.py": "324504007beee7fd9136c02d93c3f0d32aee2ddbe28e2d2197ba50d840fed72a",
+        "src/selection/lambda_strategy.py": "e44be1f03bed30881bf73da85314913fe0cfba7fd845bb681d0f962cc2f9ee41",
+        "src/selection/quality_computer.py": "82da083718219eb1a912278bc0b6a1ee37b3b67bc75fecb39dc5d4beb0d5bcde",
+        "src/selection/router.py": "55b5f67241223eb368bacd39aa4902ca0a1ce8fb32567a20016aa3f7db8c9024"
+      },
+      "method": "cascade-routing",
+      "origin": "https://github.com/eth-sri/cascade-routing",
+      "paper": "https://arxiv.org/abs/2410.10347",
+      "remaining": [
+        "paper/code-version alignment",
+        "dependency environment lock and compatibility",
+        "checkpoint/data/embedding-model licenses",
+        "model-pool-specific training/adaptation",
+        "development-only thresholds",
+        "full router/verifier/provider cost accounting",
+        "reservation-backed runner adapter and offline trace checks",
+        "independent sign-off"
+      ],
+      "revision": "1788b904a42aa586d555784be240b344868480d2"
+    }
+  ],
+  "notice": "Code-license checks do not approve checkpoint/data terms or establish reproduction",
+  "paper_code_alignment": "PENDING; latest paper and latest repository are not automatically a reproduction pair",
+  "provider_calls": 0,
+  "status": "SOURCES_PINNED_ADAPTERS_PENDING",
+  "upstream_code_executed": false,
+  "verified_on": "2026-10-07",
+  "version": "published-baseline-sources-v1"
+}

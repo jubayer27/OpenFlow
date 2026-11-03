@@ -1,0 +1,156 @@
+{
+  "verified_date": "2026-11-03",
+  "timezone": "Asia/Kuala_Lumpur",
+  "papers": [
+    {
+      "origin": "https://arxiv.org/abs/2609.07786",
+      "revision": "2609.07786v1",
+      "license": [
+        "http://creativecommons.org/licenses/by/4.0/"
+      ],
+      "sha256": "e96a7f1cac28dc5a7fcfe6f56a6b86e119149c036710aec28457d62d8b5aae64",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/2609.07786.html",
+      "review_scope": "Official abstract, submission history and license link only; not reproduction",
+      "revision_publication_date": "2026-09-07"
+    },
+    {
+      "origin": "https://arxiv.org/abs/2607.23765",
+      "revision": "2607.23765v1",
+      "license": [
+        "http://creativecommons.org/licenses/by-nc-nd/4.0/"
+      ],
+      "sha256": "24fe8aad301c8e507b7f2b218bc8db403b12abf3f6072b2e3b0a517b3573db94",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/2607.23765.html",
+      "review_scope": "Official abstract, submission history and license link only; not reproduction",
+      "revision_publication_date": "2026-07-26"
+    },
+    {
+      "origin": "https://arxiv.org/abs/2610.18566",
+      "revision": "2610.18566v2",
+      "license": [
+        "http://creativecommons.org/licenses/by/4.0/"
+      ],
+      "sha256": "7e48be153ec97c9948fa28c295d397dc1222babefb9ae6ba8b205044d1d81f10",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/2610.18566.html",
+      "review_scope": "Official abstract, submission history and license link only; not reproduction",
+      "revision_publication_date": "2026-10-15"
+    }
+  ],
+  "packages": [
+    {
+      "package": "fastapi",
+      "locked_version": "0.142.2",
+      "latest_non_yanked_stable": "0.162.0",
+      "origin": "https://pypi.org/pypi/fastapi/json",
+      "sha256": "076ed6a0708e7f3f703b0845285d7352f25b757005851916bfdfed5bb77be6ec",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/fastapi.json",
+      "license_expression": "MIT",
+      "license": null,
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2026-10-23"
+      ]
+    },
+    {
+      "package": "pydantic",
+      "locked_version": "2.13.5",
+      "latest_non_yanked_stable": "2.14.2",
+      "origin": "https://pypi.org/pypi/pydantic/json",
+      "sha256": "d7128fe5cddbb8721b96124d65d65efe5f09c27be4146c2151cb8df3a9ff0cad",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/pydantic.json",
+      "license_expression": "MIT",
+      "license": null,
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2026-10-29"
+      ]
+    },
+    {
+      "package": "httpx",
+      "locked_version": "0.28.1",
+      "latest_non_yanked_stable": "0.28.1",
+      "origin": "https://pypi.org/pypi/httpx/json",
+      "sha256": "bb69a37ba295d008ec1ae05b324c4f5e64fba48b7276189ebf2a2920dd2f1fc8",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/httpx.json",
+      "license_expression": null,
+      "license": "BSD-3-Clause",
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2024-12-06"
+      ]
+    },
+    {
+      "package": "sqlalchemy",
+      "locked_version": "2.1.3",
+      "latest_non_yanked_stable": "2.1.6",
+      "origin": "https://pypi.org/pypi/sqlalchemy/json",
+      "sha256": "6f9d2416656a8b7942bf6f127e1a5c5ec40ae45d3d6e9c78eb991c7c2fba03b0",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/sqlalchemy.json",
+      "license_expression": "MIT",
+      "license": null,
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2026-10-21"
+      ]
+    },
+    {
+      "package": "alembic",
+      "locked_version": "1.20.0",
+      "latest_non_yanked_stable": "1.20.1",
+      "origin": "https://pypi.org/pypi/alembic/json",
+      "sha256": "2d018cad92f2693b09ac1314ad982c028b9066f42fa858ac804fecabd4063d51",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/alembic.json",
+      "license_expression": "MIT",
+      "license": null,
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2026-10-22"
+      ]
+    },
+    {
+      "package": "uvicorn",
+      "locked_version": "0.54.0",
+      "latest_non_yanked_stable": "0.54.0",
+      "origin": "https://pypi.org/pypi/uvicorn/json",
+      "sha256": "4effd1bda1c885a4a23e89a96630afbdbaed784c7cf606635310655e5f6d2bbb",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/uvicorn.json",
+      "license_expression": "BSD-3-Clause",
+      "license": null,
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2026-09-25"
+      ]
+    },
+    {
+      "package": "cryptography",
+      "locked_version": "47.0.0",
+      "latest_non_yanked_stable": "50.0.2",
+      "origin": "https://pypi.org/pypi/cryptography/json",
+      "sha256": "32975256deff83cfe92bfcb93233debf77ddc6e8222b2227dec5f45094173d66",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/cryptography.json",
+      "license_expression": "Apache-2.0 OR BSD-3-Clause",
+      "license": null,
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2026-09-30"
+      ]
+    },
+    {
+      "package": "psycopg",
+      "locked_version": "3.3.6",
+      "latest_non_yanked_stable": "3.3.7",
+      "origin": "https://pypi.org/pypi/psycopg/json",
+      "sha256": "cc704d641b0eb01eaf4f690a6e7b4aa559251e954d19fa62eb48b5e3504752a3",
+      "snapshot": "experiments/model-snapshots/source-refresh-2026-11-03/psycopg.json",
+      "license_expression": "LGPL-3.0-only",
+      "license": null,
+      "decision": "Retain lock: no dependency upgrade selected; compatibility migration not evaluated",
+      "latest_stable_upload_dates": [
+        "2026-11-03"
+      ]
+    }
+  ],
+  "changes": "CF-055 feasible reservation ranking and single-hash calibrated selection; no upstream code copied",
+  "model_dataset_prices": "No new model, dataset or price selected; existing study inputs preserved",
+  "limitations": "Targeted refresh, not exhaustive literature review; public documentation requests only"
+}

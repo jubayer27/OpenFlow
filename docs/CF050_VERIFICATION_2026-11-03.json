@@ -1,0 +1,23 @@
+{
+  "date": "2026-11-03",
+  "task": "CF-050",
+  "status": "research prototype; real evaluation pending",
+  "full_offline_tests": 224,
+  "full_seconds": 40.61,
+  "new_focused_tests": 22,
+  "warnings": [
+    "Existing Starlette/httpx TestClient deprecation"
+  ],
+  "provider_calls": 0,
+  "real_data_fit": false,
+  "production_activation": false,
+  "dependency_lock_changed": false,
+  "source_sha256": {
+    "computeflow/research/paired_gain.py": "874dd2113732d4b41ee765aa4bf6a6bdbd5aac28ad36b8cdc388ad7e56160c14",
+    "computeflow/research/gain_replay.py": "6876dc7a1a0be984bb0e5f6d3932452a98ccb46bbde5817f3b3e5fa04958261a",
+    "tests/test_paired_gain.py": "8987edd7b3c3590cc5a2c56b3c2ea3a68a97bdf23dafa8065ade414bfd83402d",
+    "docs/research-review/PAIRED_GAIN_DEVELOPMENT_v0.1.md": "952de7ffa33f6fabd29d6febcc075659962fa1f123946b0f953c1ecd3f273057",
+    "docs/CF050_METHOD_SOURCES_2026-11-03.json": "b7e33e2b71120d7a723fc2fbe25c9723d8e2d869d99c9c1897434f21ff7144c2",
+    "docs/CF050_SYNTHETIC_REPLAY_2026-11-03_v2.json": "cc23fcf9c3a3ccaa891133ee68586cd9bb3a733d42834417fef1c7e5f0a40d42"
+  }
+}

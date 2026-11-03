@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-03",
+  "task": "CF-055",
+  "full_offline_tests": 202,
+  "focused_tests": 36,
+  "new_regression_cases": 5,
+  "full_seconds": 40.54,
+  "warnings": [
+    "Existing Starlette/httpx TestClient deprecation"
+  ],
+  "provider_calls": 0,
+  "dependency_lock_changed": false,
+  "source_sha256": {
+    "computeflow/planner.py": "8a7c2a7cd2b6572486b757fcd78f0ff891f7d2d1673ab01328d6c70e03c5514f",
+    "computeflow/research/quality.py": "cb5b7702533693e2c3cbf39fb3822ee65adcc939c1c8d17c9418788aba372783",
+    "tests/test_routing_efficiency.py": "92c4cffe207a177c281a70e579ab2bb1fb9b64c032a1bd1a18be4bac457cf9ca"
+  }
+}

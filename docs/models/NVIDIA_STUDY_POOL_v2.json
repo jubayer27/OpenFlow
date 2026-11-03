@@ -1,0 +1,70 @@
+{
+  "date": "2026-10-13",
+  "public_connection": {
+    "id": "0d77f6d8-840f-47ad-8fbb-413c04a83d85",
+    "name": "NVIDIA Study v2",
+    "kind": "compatible",
+    "base_url": "https://integrate.api.nvidia.com/v1",
+    "enabled": true,
+    "health": "not_checked",
+    "credential_status": "stored_encrypted",
+    "synthetic": false,
+    "models": [
+      "0d77f6d8-840f-47ad-8fbb-413c04a83d85:oss20-small",
+      "0d77f6d8-840f-47ad-8fbb-413c04a83d85:lightning-medium",
+      "0d77f6d8-840f-47ad-8fbb-413c04a83d85:super-large"
+    ],
+    "model_config": [
+      {
+        "alias": "oss20-small",
+        "provider_model_id": "openai/gpt-oss-20b",
+        "tier": "small",
+        "context_limit": 128000,
+        "output_limit": 4096,
+        "input_micro_usd_per_1k": 0,
+        "output_micro_usd_per_1k": 0,
+        "price_source": "https://build.nvidia.com/openai/gpt-oss-20b",
+        "price_checked_on": "2026-10-13",
+        "token_parameter": "max_tokens",
+        "input_token_overhead": 256
+      },
+      {
+        "alias": "lightning-medium",
+        "provider_model_id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "tier": "medium",
+        "context_limit": 1000000,
+        "output_limit": 4096,
+        "input_micro_usd_per_1k": 0,
+        "output_micro_usd_per_1k": 0,
+        "price_source": "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b",
+        "price_checked_on": "2026-10-13",
+        "token_parameter": "max_tokens",
+        "input_token_overhead": 256
+      },
+      {
+        "alias": "super-large",
+        "provider_model_id": "nvidia/nemotron-3-super-120b-a12b",
+        "tier": "large",
+        "context_limit": 1000000,
+        "output_limit": 4096,
+        "input_micro_usd_per_1k": 0,
+        "output_micro_usd_per_1k": 0,
+        "price_source": "https://build.nvidia.com/nvidia/nemotron-3-super-120b-a12b",
+        "price_checked_on": "2026-10-13",
+        "token_parameter": "max_tokens",
+        "input_token_overhead": 256
+      }
+    ],
+    "created_at": "2026-10-13T06:35:34.387734+00:00",
+    "price_status": "user_supplied_unverified"
+  },
+  "advertised_model_ids_checked": [
+    "openai/gpt-oss-20b",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3-super-120b-a12b"
+  ],
+  "host": "integrate.api.nvidia.com",
+  "paid_openai_calls": 0,
+  "inference_calls": 0,
+  "notice": "NVIDIA-hosted GPT-OSS uses the existing NVIDIA credential, not an OpenAI API key. Tiers name candidate slots, not measured quality. Old connections/runs preserved. Zero prices reflect advertised free trial cash rates; account quotas/bills not authenticated."
+}

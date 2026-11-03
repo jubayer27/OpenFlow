@@ -1,0 +1,26 @@
+{
+  "task": "CF-056",
+  "date": "2026-11-03",
+  "full_backend_tests": 241,
+  "full_backend_seconds": 64.87,
+  "new_api_tests": 17,
+  "new_browser_tests": 2,
+  "existing_browser_checks": 8,
+  "browser_evidence": "Eight existing checks passed in full run; two new checks passed after test locator corrections",
+  "dashboard_typecheck": true,
+  "dashboard_build": true,
+  "visual_review": [
+    "desktop",
+    "mobile"
+  ],
+  "provider_calls": 0,
+  "live_policy_activated": false,
+  "source_sha256": {
+    "computeflow/api.py": "35e3aebbbe29e5816fd5cb636d872d9d4408f14691384b11805b4d72b3bf65e5",
+    "computeflow/research/gain_demo.py": "46eefbc5638f6af946f6683b66cfb4e6850337622dc778f57dbb5589a33bcf2e",
+    "apps/dashboard/components/console.tsx": "79c67a4eea0781ac7d5e00f7141d8d263f954c0807ee6ee1ea900f76081c0ecb",
+    "apps/dashboard/components/paired-gain.tsx": "bbd2f03ec42d91a93e6749b71e85e3e2b7806edda849379e97e4f2684b7f2351",
+    "tests/test_gain_dashboard.py": "1d7c4779abb859b0a447fbf885191539aa0610f730f60c530a5457ee35ee98f9",
+    "apps/dashboard/tests/paired-gain.spec.ts": "87512064ef72327ecc0fa06b1f7333d01149bb8779394d6373d30dc8bac97a75"
+  }
+}

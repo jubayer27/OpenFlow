@@ -26,6 +26,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (process.env.COMPUTEFLOW_API_KEY) headers.Authorization = `Bearer ${process.env.COMPUTEFLOW_API_KEY}`;
   if (request.headers.get("last-event-id")) headers["Last-Event-ID"] = request.headers.get("last-event-id")!;
+  if (request.headers.get("idempotency-key")) headers["Idempotency-Key"] = request.headers.get("idempotency-key")!;
   try {
     const response = await fetch(`${base}/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, {
       method: request.method, headers, cache: "no-store", signal: request.signal,

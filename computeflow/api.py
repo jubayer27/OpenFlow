@@ -1,11 +1,12 @@
 """Local research API with persisted request inspection and live trace events."""
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
-import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from functools import lru_cache
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from computeflow import conversations
 from computeflow.connections import (
     ConnectionCreate,
     ConnectionUpdate,
@@ -32,9 +34,10 @@ from computeflow.contracts import (
 )
 from computeflow.experiments import ExperimentService, hash_json, validate_config
 from computeflow.live_provider import check_connection
-from computeflow.planner import estimate_tokens, plan, profile
+from computeflow.planner import plan, profile, reservation_input_tokens
 from computeflow.policies import checksum, ensure_defaults
 from computeflow.registry import MODELS, catalog
+from computeflow.research.gain_demo import GainDemoRequest, run_gain_demo
 from computeflow.service import RequestService
 from computeflow.storage import Store
 
@@ -274,10 +277,10 @@ def plan_endpoint(request: ExecuteRequest) -> dict:
     }
 
 
-def submit(request: ExecuteRequest):
+def submit(request: ExecuteRequest, initial_output_allowance: int | None = None):
     validate_request(request)
     try:
-        return get_service().submit(request)
+        return get_service().submit(request, initial_output_allowance=initial_output_allowance)
     except RuntimeError as error:
         raise HTTPException(status_code=429, detail=str(error)) from error
 
@@ -289,7 +292,40 @@ async def execute_endpoint(request: ExecuteRequest) -> ExecuteResult:
 
 
 @app.post("/v1/chat/completions")
-async def chat_completions_endpoint(request: ChatCompletionRequest) -> dict:
+async def chat_completions_endpoint(
+    request: ChatCompletionRequest,
+    idempotency_key: str | None = Header(default=None, min_length=1, max_length=128),
+) -> dict:
+    key_hash = None
+    claim = None
+    if idempotency_key is not None:
+        if not idempotency_key.isascii() or not all(33 <= ord(c) <= 126 for c in idempotency_key):
+            raise HTTPException(status_code=422, detail="Use a visible ASCII Idempotency-Key")
+        key_hash = hashlib.sha256(idempotency_key.encode()).hexdigest()
+        payload_hash = hash_json(request.model_dump(mode="json"))
+        # Lookups happen before current catalog checks so old results survive model disabling.
+        # Validation and claim insertion are separated below to avoid consuming invalid requests.
+        if get_store().has_chat_key(key_hash):
+            _, claim = get_store().claim_chat(key_hash, payload_hash)
+            return replay_chat(request, claim, payload_hash)
+
+    execution = chat_execution(request)
+    if key_hash is not None:
+        claimed, claim = get_store().claim_chat(key_hash, payload_hash)
+        if not claimed:
+            return replay_chat(request, claim, payload_hash)
+    request_id, task = submit(execution, initial_output_allowance=request.max_tokens)
+    if key_hash is not None:
+        get_store().link_chat(key_hash, request_id)
+    result = await asyncio.shield(task)
+    created = int(datetime.fromisoformat(get_store().get(request_id)["created_at"]).timestamp())
+    response = chat_response(request, result, created)
+    if key_hash is not None:
+        get_store().finish_chat(key_hash, response)
+    return response
+
+
+def chat_execution(request: ChatCompletionRequest) -> ExecuteRequest:
     if request.stream:
         raise HTTPException(
             status_code=422,
@@ -308,10 +344,19 @@ async def chat_completions_endpoint(request: ChatCompletionRequest) -> dict:
         if not model_pool:
             raise HTTPException(status_code=422, detail="Unknown model for the selected mode")
 
-    prompt = "\n\n".join(f"{message.role.title()}: {message.content}" for message in request.messages)
-    input_tokens = estimate_tokens(prompt)
+    from computeflow.contracts import context_text
+    prompt = context_text(request.messages)
+    if len(prompt) > 100_000:
+        raise HTTPException(status_code=422, detail="Complete message context exceeds 100000 characters")
+    task_profile = profile(prompt)
+    input_tokens = max(
+        (reservation_input_tokens(task_profile, model) for model in models
+         if model.enabled and (model_pool is None or model.id in model_pool)),
+        default=task_profile.context_tokens,
+    )
     execution = ExecuteRequest(
         prompt=prompt,
+        messages=request.messages,
         constraints=ComputeBudget(
             max_cost_usd=options.max_cost_usd,
             max_latency_ms=options.max_latency_ms,
@@ -326,13 +371,34 @@ async def chat_completions_endpoint(request: ChatCompletionRequest) -> dict:
         model_pool=model_pool,
         execution_mode=options.mode,
     )
-    _, task = submit(execution)
-    result = await asyncio.shield(task)
+    validate_request(execution)
+    return execution
+
+
+def replay_chat(request: ChatCompletionRequest, claim: dict, payload_hash: str) -> dict:
+    if claim["payload_hash"] != payload_hash:
+        raise HTTPException(status_code=409, detail={"code": "idempotency_conflict"})
+    if claim["response"] is not None:
+        return claim["response"]
+    record = get_store().get(claim["request_id"]) if claim["request_id"] else None
+    if record and record["result"]:
+        return chat_response(
+            request, ExecuteResult.model_validate(record["result"]),
+            int(datetime.fromisoformat(record["created_at"]).timestamp()),
+        )
+    raise HTTPException(status_code=409, detail={
+        "code": "request_in_progress_or_interrupted",
+        "request_id": claim["request_id"],
+        "message": "Inspect the original request; retry with the same key. No redispatch occurred.",
+    }, headers={"Retry-After": "1"})
+
+
+def chat_response(request: ChatCompletionRequest, result: ExecuteResult, created: int) -> dict:
     selected = result.final_plan or result.initial_plan
     response = {
         "id": f"chatcmpl-{result.request_id}",
         "object": "chat.completion",
-        "created": int(time.time()),
+        "created": created,
         "model": selected.model_id if selected else request.model,
         "choices": [
             {
@@ -349,6 +415,11 @@ async def chat_completions_endpoint(request: ChatCompletionRequest) -> dict:
             "cost_micro_usd": result.cost_micro_usd,
             "cost_basis": result.cost_basis,
             "usage_status": result.budget.get("usage_status", "unknown"),
+            "routing_priority": request.computeflow.routing_priority,
+            "selection_basis": selected.selection_basis if selected else None,
+            "elapsed_ms": result.elapsed_ms,
+            "trace_url": f"/v1/traces/{result.request_id}",
+            "routing_evidence": "heuristic_or_user_assigned_tier; general_chat_quality_not_validated",
         },
     }
     if result.usage is not None and result.usage.known:
@@ -518,3 +589,36 @@ def export_experiment(experiment_id: str) -> dict:
         "checksum_algorithm": "sha256_sorted_json",
         "privacy_notice": "Outputs can contain prompt fragments. Review before sharing.",
     }
+
+
+@app.post("/v1/research/paired-gain/demo")
+def paired_gain_demo(config: GainDemoRequest) -> dict:
+    """Bounded synthetic fixtures only; shares the API authentication/origin guards."""
+    return run_gain_demo(config)
+
+
+@app.post("/v1/conversations", status_code=201)
+def create_conversation() -> dict:
+    return conversations.create(get_store())
+
+
+@app.get("/v1/conversations")
+def list_conversations() -> dict:
+    return {"conversations": conversations.listing(get_store())}
+
+
+@app.get("/v1/conversations/{conversation_id}")
+def read_conversation(conversation_id: str) -> dict:
+    return conversations.get(get_store(), conversation_id)
+
+
+@app.post("/v1/conversations/{conversation_id}/turns")
+async def send_turn(conversation_id: str, request: conversations.TurnInput) -> dict:
+    body = conversations.prepare(get_store(), conversation_id, request, validate=chat_execution)
+    await chat_completions_endpoint(body, conversations.key_for(conversation_id, request.turn_id))
+    return conversations.get(get_store(), conversation_id)
+
+
+@app.post("/v1/conversations/{conversation_id}/delete")
+def delete_conversation(conversation_id: str) -> dict:
+    return conversations.delete(get_store(), conversation_id)

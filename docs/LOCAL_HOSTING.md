@@ -11,7 +11,10 @@ are not required for this target.
 
 ## Requirements and startup
 
-Install Python 3.12+, `uv`, Node.js/npm, and Git. Clone the repository and
+Install Python 3.12+, `uv`, Node.js 24/npm (the CI target), and Git. The repository
+is currently private; cloning requires an account granted access. Alternatively,
+extract the supplied source release and run the install commands in its directory.
+Clone the repository and
 install its locked dependencies:
 
 ```sh
@@ -63,6 +66,39 @@ dashboard `.env` file, or a browser bundle. Never commit keys, `.env` files, or
 the vault key.
 
 ## Local data and backups
+
+For the default SQLite installation, stop both servers, then create a paired
+snapshot into a new directory (its parent must already exist):
+
+```sh
+uv run python -m computeflow.backup create "$HOME/computeflow.cfbackup" --services-stopped
+```
+
+This creates an owner-only directory with a SQLite snapshot, the vault key,
+and checksums. It verifies database integrity and decryptability of every stored
+provider credential without displaying credentials or sending provider requests.
+The directory contains the master key and is **not encrypted as a bundle**; store
+it on private encrypted storage. `--services-stopped` is an operator assertion,
+not automatic process detection. Stop services to prevent key rotation during
+the paired snapshot. An existing destination is never overwritten.
+
+Restore to a new directory, leaving the original installation untouched:
+
+```sh
+uv run python -m computeflow.backup restore "$HOME/computeflow-restored" \
+  --source "$HOME/computeflow.cfbackup" --services-stopped
+export COMPUTEFLOW_DATABASE_URL="sqlite:///$HOME/computeflow-restored/computeflow.db"
+export COMPUTEFLOW_VAULT_PATH="$HOME/computeflow-restored/provider.key"
+uv run python main.py
+```
+
+Use the dashboard to check provider connections and saved requests after restore.
+Do not execute a live smoke without setting a cost cap. If a vault key is supplied
+through `COMPUTEFLOW_VAULT_KEY`, creation backs up that supplied key; unset that
+variable before relying on the restored key file. For custom SQLite paths, pass
+`--database` explicitly; this command does not resolve `COMPUTEFLOW_DATABASE_URL`.
+For PostgreSQL, use database-native backups and preserve the vault separately;
+this SQLite command does not provide PostgreSQL recovery verification.
 
 Requests, traces, model snapshots, and encrypted credentials are stored by the
 local installation. The encryption master key defaults to

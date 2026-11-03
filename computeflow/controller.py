@@ -17,10 +17,13 @@ from computeflow.contracts import (
     UtilityEstimate,
 )
 from computeflow.durable_ledger import DurableBudgetLedger
+from computeflow.generation import current_settings
 from computeflow.planner import plan, profile
 from computeflow.policies import ensure_defaults
 from computeflow.provider import MockProvider
 from computeflow.registry import catalog
+from computeflow.research.data import digest
+from computeflow.research.quality import QualityArtifact, response_estimate, select_action
 from computeflow.storage import Store
 
 
@@ -28,7 +31,7 @@ def create_request(request: ExecuteRequest, store: Store) -> str:
     request_id = str(uuid4())
     digest = hashlib.sha256(request.prompt.encode()).hexdigest()
     # Prompt is transient; only its hash and nonsecret configuration are retained.
-    config = request.model_dump(mode="json", exclude={"prompt", "metadata"})
+    config = request.model_dump(mode="json", exclude={"prompt", "messages", "metadata"})
     store.create(request_id, digest, config)
     store.event(
         request_id,
@@ -48,25 +51,41 @@ async def execute(
     store: Store,
     request_id: str | None = None,
     started_at: float | None = None,
+    quality_artifact: QualityArtifact | None = None,
+    initial_output_allowance: int | None = None,
 ) -> ExecuteResult:
     if request.execution_mode == "live" and (
         request.constraints.max_cost_usd is None or request.constraints.accounting_mode != "best_effort"
     ):
         raise ValueError("Live requests require an explicit cost cap and best_effort accounting")
     started_at = started_at if started_at is not None else time.monotonic()
-    request_id = request_id or create_request(request, store)
     ensure_defaults(store)
     stored_policy = store.get_policy(request.policy)
     if stored_policy is None:
         raise ValueError("Unknown policy revision")
     policy = PolicyConfig.model_validate(stored_policy["config"])
+    if policy.routing_mode == "calibrated" and (
+        quality_artifact is None or policy.quality_artifact_sha256 != quality_artifact.sha256
+    ):
+        raise ValueError("Calibrated policy requires its exact frozen quality artifact")
+    if initial_output_allowance is not None and initial_output_allowance < 1:
+        raise ValueError("Initial output allowance must be positive")
     task_profile = profile(request.prompt)
-    ledger = DurableBudgetLedger(request.constraints, store, request_id)
+    if request.task_family is not None:
+        task_profile = task_profile.model_copy(update={"family": request.task_family})
     models = tuple(
         model
         for model in catalog(store, request.execution_mode)
         if request.model_pool is None or model.id in request.model_pool
     )
+    if quality_artifact is not None and (
+        quality_artifact.synthetic != (request.execution_mode == "mock")
+        or quality_artifact.model_snapshot_sha256 != digest(sorted(
+            [m.model_dump() for m in models], key=lambda m: m["id"]))
+    ):
+        raise ValueError("Quality artifact evidence/model snapshot mismatch")
+    request_id = request_id or create_request(request, store)
+    ledger = DurableBudgetLedger(request.constraints, store, request_id)
     store.set_status(request_id, "planning")
     store.event(request_id, "profiled", task_profile.model_dump())
     store.event(
@@ -94,13 +113,16 @@ async def execute(
     status = RequestStatus.ABSTAINED
     stop_reason = "no_feasible_plan"
     latency_estimates_ms = store.recent_model_latency_stats()
-    selected = plan(
+    selected = select_action(
+        quality_artifact, task_profile, ledger.remaining_budget(), models, policy
+    ) if policy.routing_mode == "calibrated" else plan(
         task_profile,
         ledger.remaining_budget(),
         models,
         policy,
         routing_priority=request.routing_priority,
         latency_estimates_ms=latency_estimates_ms,
+        output_allowance=initial_output_allowance,
     )
     active_action = None
     active_model = None
@@ -155,7 +177,8 @@ async def execute(
                         expected_format=request.expected_format,
                         attempt=step + 1,
                     ) if model.synthetic else live_provider.generate(
-                        store, model, request.prompt, selected.max_output_tokens
+                        store, model, request.prompt, selected.max_output_tokens,
+                        **({"messages": request.messages} if request.messages is not None else {}),
                     )
                 )
                 observation = await asyncio.wait_for(generation, timeout=timeout)
@@ -214,6 +237,11 @@ async def execute(
             elif (
                 request.expected_format == "json"
                 and policy.verification_enabled
+                and (
+                    policy.verification_mode == "always"
+                    or selected.quality_lower is None
+                    or selected.quality_lower < policy.quality_target
+                )
                 and ledger.reserve_verification()
             ):
                 store.event(
@@ -236,10 +264,30 @@ async def execute(
                     estimate = UtilityEstimate(validity="valid", signal="json_parse")
             else:
                 estimate = UtilityEstimate(validity="unchecked", signal="finish_reason_stop")
+            if policy.routing_mode == "calibrated":
+                signal = (
+                    "error" if observation.error else "length"
+                    if observation.finish_reason == "length" else "json_invalid"
+                    if estimate.validity == "invalid" else "json_valid"
+                    if estimate.validity == "valid" else "stop"
+                )
+                prediction = response_estimate(quality_artifact, task_profile, selected, signal)
+                if prediction is not None:
+                    estimate.quality_hat = prediction.probability
+                    estimate.quality_lower, estimate.quality_upper = prediction.lower, prediction.upper
+                    estimate.uncertainty = prediction.upper - prediction.lower
+                    estimate.calibration_revision = quality_artifact.sha256
+                elif selected.quality_hat is not None:
+                    estimate.quality_hat = selected.quality_hat
+                    estimate.quality_lower, estimate.quality_upper = 0.0, 1.0
+                    estimate.calibration_revision = quality_artifact.sha256
             evaluations.append(estimate)
             store.event(request_id, "estimated", estimate.model_dump())
             if ledger.snapshot().violations:
                 status, stop_reason = RequestStatus.ABSTAINED, "provider_exceeded_reservation"
+                break
+            if observation.error and current_settings().stop_on_provider_error:
+                status, stop_reason = RequestStatus.PROVIDER_FAILED, "study_stopped_after_provider_error"
                 break
             if unknown_usage and (
                 request.constraints.accounting_mode == "strict" or request.execution_mode == "live"
@@ -249,6 +297,32 @@ async def execute(
                 )
                 stop_reason = "usage_unknown_no_further_dispatch"
                 break
+            if policy.routing_mode == "calibrated":
+                current = (
+                    (0.0, 0.0, 0.0) if observation.answer is None or signal == "json_invalid"
+                    else (estimate.quality_hat or 0.0,
+                          estimate.quality_lower or 0.0,
+                          estimate.quality_upper if estimate.quality_upper is not None else 1.0)
+                )
+                next_plan = select_action(
+                    quality_artifact, task_profile, ledger.remaining_budget(), models, policy,
+                    previous=selected, signal=signal, revision=len(plans) + 1,
+                    current_quality=current,
+                ) if step + 1 < policy.max_steps else None
+                if next_plan is None:
+                    status = RequestStatus.COMPLETED if answer is not None and not trigger else (
+                        RequestStatus.PROVIDER_FAILED if observation.error else RequestStatus.ABSTAINED
+                    )
+                    stop_reason = "calibrated_stop_no_justified_feasible_gain"
+                    break
+                next_plan.reason = f"conditional_gain_after_{signal}"
+                store.event(request_id, "replanned", {
+                    "reason": next_plan.reason, "previous": selected.model_dump(),
+                    "next": next_plan.model_dump(), "estimate_status": next_plan.estimate_status,
+                    "reservation_admitted": False,
+                })
+                selected = next_plan
+                continue
             if not trigger:
                 status = RequestStatus.COMPLETED
                 stop_reason = (
@@ -276,6 +350,8 @@ async def execute(
                     selected = None
                     continue
                 tier = tiers[tiers.index(tier) + 1]
+                if policy.escalation_output_allowance is not None:
+                    allowance = policy.escalation_output_allowance
             else:
                 selected = None
                 continue

@@ -1,0 +1,19 @@
+{
+  "date": "2026-10-18",
+  "scope": "local routing engineering, no inference or training",
+  "full_backend_tests_passed": 197,
+  "focused_tests_passed": 43,
+  "ruff": "passed",
+  "git_diff_check": "passed",
+  "files_sha256": {
+    "computeflow/api.py": "5ea344699fc9c8a3a750c1f9218659236e7542c7ea6962a914897cd04df298b2",
+    "computeflow/storage.py": "2cc1f66e153f7a9815c5bc3ff7d9a4c491060cfbbf1aa747f649e7271fbf1b8a",
+    "computeflow/service.py": "8265224940456a6501008b9bd5068747a6d2013db3413d5b434eda6244149345",
+    "migrations/versions/0003_chat_idempotency.py": "29efd90e5589ff644cb8ce18ecd3ca9f4a6b14f1e7bd3447f6e1d0cfdd565f83",
+    "tests/test_chat_idempotency.py": "61f69ae2a43c319404cc4ba2d3641f7812ce37dd3b891d579a61cdb9f2b42504",
+    "tests/test_connections.py": "c8f356c728ed6d102682dac1e61bcd6f01fe0e4e9203253c80e08d3ecce9acd1",
+    "tests/test_service.py": "3466b42c89590948e8c0dfd100e56105b82cc19927b8095e2222652a07f1ab24",
+    "tests/test_migrations.py": "5eefc58c58aa236be6fd143577c1f5c4f00832f122b68c64efe43ee2b2a143ae",
+    "docs/OPENFLOW_UPDATE_2026-10-18.md": "d8faedae3b3983182dc5a88eb2a36daad8b7f53a8ace8d6883e263bb31b30de1"
+  }
+}

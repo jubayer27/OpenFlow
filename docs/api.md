@@ -70,7 +70,7 @@ estimate. Tools, multimodal messages, non-default sampling, response-format
 controls, and streaming token chunks are not supported and are rejected rather
 than silently ignored. Unknown usage is not fabricated.
 
-This endpoint does not yet provide idempotency keys, conversation persistence,
+This endpoint supports durable `Idempotency-Key` replay and payload-conflict protection. Conversation persistence,
 or streaming responses. Retrying the HTTP request creates a new execution and
 may create another billable provider call. Do not expose the local API publicly.
 
@@ -81,3 +81,34 @@ The typed internal endpoints include `/v1/execute`, asynchronous
 models, policies, and synthetic experiment endpoints. Their schemas are
 published through FastAPI's `/docs` and `/openapi.json`. Estimate-only plan
 responses are not quotes.
+
+
+## Buffered chat retry contract — 2026-10-18
+
+Send a unique `Idempotency-Key` header (1–128 visible ASCII characters) for each logical turn. Reuse it with the same complete request body when retrying. Completed responses, including usage and ID, are replayed. A different body returns HTTP 409 `idempotency_conflict`; an active/interrupted claim returns HTTP 409 `request_in_progress_or_interrupted`, with a request ID when linked. Inspect `/v1/requests/{id}` and retry with the same key. Do not automatically generate a fresh key for an uncertain request: this can cause new spend. Without the header, each POST is a new execution.
+
+Claims survive restart and are unique in the database. A crash between claim and request linking can leave a blocked key with no ID; it is deliberately not automatically released. Keys are local-installation scoped and retained indefinitely; use one API worker as documented. This is not a multi-tenant idempotency contract.
+
+`max_tokens` is passed to the initial planner and may be reduced by model and budget constraints. The total token budget includes the existing live input envelope; it remains best-effort for arbitrary hosted tokenizers. The receipt includes `routing_priority`, `selection_basis`, `elapsed_ms`, `trace_url`, and `routing_evidence`. The `quality` preference uses configured tiers, not measured general-chat quality.
+
+Example request (synthetic, no provider traffic):
+
+```sh
+curl http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: example-turn-001' \
+  -d '{"messages":[{"role":"user","content":"Explain photosynthesis briefly"}],"max_tokens":256,"computeflow":{"mode":"mock","routing_priority":"cost"}}'
+```
+
+For connected models use `mode: "live"` and an explicit `max_cost_usd` within your authorized cap. The `/v1/conversations` routes store bounded native-role context locally and submit retry-safe turns; the API still does not stream tokens. Deleting a conversation redacts active content while retaining accounting and retry evidence, and backups or SQLite free pages may retain prior copies.
+
+
+## Synthetic rescue/harm dashboard replay (CF-056)
+
+`POST /v1/research/paired-gain/demo` runs fixed synthetic fixtures only. Body:
+
+```json
+{"scenario":"rescue","max_model_calls":2,"max_total_tokens":256}
+```
+
+Scenarios: `rescue`, `harm`, `low_support`, `unknown_usage`. Calls must be integer 1–2; total tokens integer 0–512. Extra fields, live/provider modes, model IDs, file paths and labels are rejected. Returns aggregate four-policy replay results, gain estimates/support, hashes, null unknown totals and retained uncertain reservations. Existing auth/origin/host guards apply. No provider calls, credentials, real benchmark labels, production request rows or persistent result files. Use **Research → Rescue & Harm** to run/export; production Live Router remains separate. See `CF056_DASHBOARD_PAIRED_GAIN.md`.
