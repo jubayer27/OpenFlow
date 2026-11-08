@@ -211,6 +211,9 @@ class PolicyConfig(BaseModel):
         "cascade",
         "model_only",
         "calibrated",
+        "task_aware",
+        "compound",
+        "bard_sr",
     ] = "adaptive"
     small_threshold: float = Field(default=0.3, ge=0, le=1)
     large_threshold: float = Field(default=0.7, ge=0, le=1)

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api, isTerminal, Model, Plan, Policy, PolicyConfig, RequestRecord, Result, shortId, TraceEvent, usd } from "../lib/api";
 import ProviderConnections from "./providers";
+import ProviderGraph from "./provider-graph";
 import PairedGain from "./paired-gain";
 import Chat from "./chat";
 
@@ -22,6 +23,7 @@ const navigation = [
     { path: "requests", label: "Requests", icon: List },
   ] },
   { section: "ORCHESTRATION", items: [
+    { path: "provider-graph", label: "API Connection Graph", icon: Network },
     { path: "providers", label: "Providers", icon: Network },
     { path: "models", label: "Models", icon: Box },
     { path: "policies", label: "Routing Policies", icon: GitBranch },
@@ -39,6 +41,7 @@ const titles: Record<string, [string, string]> = {
   chat: ["Chat", "Budgeted conversations with saved context and usage receipts."],
   playground: ["Live Router", "Watch a request become a budget-aware execution plan."],
   requests: ["Requests", "Inspect outcomes, resource usage, and every routing decision."],
+  "provider-graph": ["API Connection Graph", "Visualize connected providers, their models, and routing configuration."],
   providers: ["Providers", "Manage the inference paths available to your controller."],
   models: ["Model Catalog", "Capabilities and frozen prices in the active model pool."],
   policies: ["Routing Policies", "Version the rules that decide when to spend more compute."],
@@ -99,7 +102,7 @@ export default function Console({ route }: { route: string[] }) {
       <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-only" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={20} /></button><span>Workspace</span><ChevronRight size={13} /><strong>{title}</strong></div><div className="topbar-right"><Badge tone="warning"><FlaskConical size={12} /> Local workspace</Badge><button className="icon-button" aria-label={light ? "Use dark theme" : "Use light theme"} onClick={() => setLight(!light)}>{light ? <Moon size={17} /> : <Sun size={17} />}</button><span className="avatar">JI</span></div></header>
       <main><div className="page-heading"><div><div className="eyebrow">COMPUTEFLOW / {page === "" ? "WORKSPACE" : "RESEARCH & ORCHESTRATION"}</div><h1>{route.length > 1 && page === "requests" ? "Request Inspector" : title}</h1><p>{subtitle}</p></div>{page === "" && <Link className="button primary" href="/playground"><Play size={15} /> Run a request</Link>}</div>
         <Notice error={health.error} />
-        {page === "" ? <Overview /> : page === "playground" ? <Playground /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "chat" ? <Chat /> : page === "paired-gain" ? <PairedGain /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
+        {page === "" ? <Overview /> : page === "playground" ? <Playground /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "provider-graph" ? <ProviderGraph /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "chat" ? <Chat /> : page === "paired-gain" ? <PairedGain /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
         <footer><span>ComputeFlow · Budget-constrained runtime replanning</span><span>Execution mode shown per request · Quality not externally evaluated</span></footer>
       </main>
     </div>

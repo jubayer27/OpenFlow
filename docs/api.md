@@ -70,9 +70,7 @@ estimate. Tools, multimodal messages, non-default sampling, response-format
 controls, and streaming token chunks are not supported and are rejected rather
 than silently ignored. Unknown usage is not fabricated.
 
-This endpoint supports durable `Idempotency-Key` replay and payload-conflict protection. Conversation persistence,
-or streaming responses. Retrying the HTTP request creates a new execution and
-may create another billable provider call. Do not expose the local API publicly.
+This endpoint supports durable `Idempotency-Key` replay and payload-conflict protection. Native system/user/assistant roles are preserved. Without a key, each POST creates a new execution and may create another billable provider call. Token streaming is unsupported. The local API is scoped to one owner.
 
 ## Research API
 
@@ -112,3 +110,14 @@ For connected models use `mode: "live"` and an explicit `max_cost_usd` within yo
 ```
 
 Scenarios: `rescue`, `harm`, `low_support`, `unknown_usage`. Calls must be integer 1–2; total tokens integer 0–512. Extra fields, live/provider modes, model IDs, file paths and labels are rejected. Returns aggregate four-policy replay results, gain estimates/support, hashes, null unknown totals and retained uncertain reservations. Existing auth/origin/host guards apply. No provider calls, credentials, real benchmark labels, production request rows or persistent result files. Use **Research → Rescue & Harm** to run/export; production Live Router remains separate. See `CF056_DASHBOARD_PAIRED_GAIN.md`.
+
+
+## Local conversation endpoints (CF-054)
+
+- `POST /v1/conversations`: create an empty conversation.
+- `GET /v1/conversations`: list the latest 100 local conversations.
+- `GET /v1/conversations/{id}`: read saved turns, exact context, status and linked result.
+- `POST /v1/conversations/{id}/turns`: send `{ "turn_id": "unique-turn-001", "revision": 0, "content": "Hello", "max_tokens": 512, "computeflow": { "mode": "mock" } }`. Preserve the same complete body and turn ID after a lost response. Conflicting or stale revisions return 409; pending turns block new turns. Live mode requires an explicit USD cap.
+- `POST /v1/conversations/{id}/delete`: remove terminal conversation content and cached answers while preserving requests, traces, reservations and retry protection. Pending/interrupted turns without a saved result must be resolved first. Backups/free pages are outside active-record redaction.
+
+Conversation context includes up to 12 whole successful user/assistant pairs plus the new user message, at most 25 messages and 24,000 UTF-8 bytes. Omitted-turn counts are visible; failed/uncertain answers stay in history but are not reused. Exact role-labelled context is estimated and hashed before reservation; provider tokenization can differ. The standalone completions endpoint accepts up to 100 messages and rejects complete serialized contexts over 100,000 characters. Raw context stays out of ordinary request config/trace records; conversation history intentionally stores it locally. These controls provide local single-owner isolation, not tenant accounts.

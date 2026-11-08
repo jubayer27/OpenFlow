@@ -1,0 +1,249 @@
+{
+  "version": "product-plan-source-screening-v1",
+  "verified_on": "2026-11-04",
+  "papers": [
+    {
+      "official_origin": "https://arxiv.org/abs/2609.07786",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/2609.07786.html",
+      "sha256": "e96a7f1cac28dc5a7fcfe6f56a6b86e119149c036710aec28457d62d8b5aae64",
+      "verified_on": "2026-11-04",
+      "title": "Signed Rescue Routing: Harm-Aware Cascades for Efficient LLM Inference",
+      "publication_date": "2026/09/07",
+      "exact_revision": "2609.07786v1",
+      "paper_license": [
+        "http://creativecommons.org/licenses/by/4.0/"
+      ],
+      "review_depth": "Official abstract/version/license metadata screening only",
+      "code_data_weight_licenses": "Requires separate verification",
+      "latest_revision_date_observed": "2026-09-07"
+    },
+    {
+      "official_origin": "https://arxiv.org/abs/2610.18566",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/2610.18566.html",
+      "sha256": "7e48be153ec97c9948fa28c295d397dc1222babefb9ae6ba8b205044d1d81f10",
+      "verified_on": "2026-11-04",
+      "title": "Rethinking Quality in Large Language Model Routing: Security-Conditioned Model-and-Budget Selection",
+      "publication_date": "2026/10/13",
+      "exact_revision": "2610.18566v2",
+      "paper_license": [
+        "http://creativecommons.org/licenses/by/4.0/"
+      ],
+      "review_depth": "Official abstract/version/license metadata screening only",
+      "code_data_weight_licenses": "Requires separate verification",
+      "latest_revision_date_observed": "2026-10-15"
+    },
+    {
+      "official_origin": "https://arxiv.org/abs/2607.23765",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/2607.23765.html",
+      "sha256": "24fe8aad301c8e507b7f2b218bc8db403b12abf3f6072b2e3b0a517b3573db94",
+      "verified_on": "2026-11-04",
+      "title": "WISERouter: LLM Routing with Workload Budget Constraint",
+      "publication_date": "2026/07/26",
+      "exact_revision": "2607.23765v1",
+      "paper_license": [
+        "http://creativecommons.org/licenses/by-nc-nd/4.0/"
+      ],
+      "review_depth": "Official abstract/version/license metadata screening only",
+      "code_data_weight_licenses": "Requires separate verification",
+      "latest_revision_date_observed": "2026-07-26"
+    },
+    {
+      "official_origin": "https://arxiv.org/abs/2604.09377",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/2604.09377.html",
+      "sha256": "900070a323c150cb72b6e06285321c6acf9190b4407170b08439d6d0a8352ed3",
+      "verified_on": "2026-11-04",
+      "title": "Task-Aware LLM Routing with Multi-Level Task-Profile-Guided Data Synthesis for Cold-Start Scenarios",
+      "publication_date": "2026/04/10",
+      "exact_revision": "2604.09377v1",
+      "paper_license": [
+        "http://creativecommons.org/licenses/by/4.0/"
+      ],
+      "review_depth": "Official abstract/version/license metadata screening only",
+      "code_data_weight_licenses": "Requires separate verification",
+      "latest_revision_date_observed": "2026-04-10"
+    },
+    {
+      "official_origin": "https://arxiv.org/abs/2605.16867",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/2605.16867.html",
+      "sha256": "6bb9890cf8b15fbfa91a3e075e043869729a19950626369cb1ede9400d4a8043",
+      "verified_on": "2026-11-04",
+      "title": "GoodServe: Globally-coordinated Routing of Agentic LLM Inferences for High Goodput",
+      "publication_date": "2026/05/16",
+      "exact_revision": "2605.16867v2",
+      "paper_license": [
+        "https://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+      ],
+      "review_depth": "Official abstract/version/license metadata screening only",
+      "code_data_weight_licenses": "Requires separate verification",
+      "latest_revision_date_observed": "2026-11-02"
+    },
+    {
+      "official_origin": "https://arxiv.org/abs/2606.17949",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/2606.17949.html",
+      "sha256": "94085c18e09a76828119d792fcbe85961f57d15e172b03bb484ed17853cac2fe",
+      "verified_on": "2026-11-04",
+      "title": "RouteBalance: Fused Model Routing and Load Balancing for Heterogeneous LLM Serving",
+      "publication_date": "2026/06/16",
+      "exact_revision": "2606.17949v2",
+      "paper_license": [
+        "http://creativecommons.org/licenses/by/4.0/"
+      ],
+      "review_depth": "Official abstract/version/license metadata screening only",
+      "code_data_weight_licenses": "Requires separate verification",
+      "latest_revision_date_observed": "2026-10-31"
+    }
+  ],
+  "omniroute": {
+    "repository": "https://github.com/cheaper-inference/OmniRoute",
+    "exact_main_commit": "26bf6812c06afb33abeb877160585050c0f5ca5d",
+    "commit_snapshot": {
+      "official_origin": "https://api.github.com/repos/cheaper-inference/OmniRoute/commits/main",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/omniroute-main-commit.json",
+      "sha256": "e221cf4b83ec4d107604907f00ef08396fe8926b733617f8d97399f7a2fead5c",
+      "verified_on": "2026-11-04"
+    },
+    "routing_doc_snapshot": {
+      "official_origin": "https://raw.githubusercontent.com/cheaper-inference/OmniRoute/26bf6812c06afb33abeb877160585050c0f5ca5d/docs/routing/AUTO-COMBO.md",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/omniroute-auto-combo.md",
+      "sha256": "f654e2f1b55f770713f193f7a96bfca627fff0bcbe5f5b55f49b08d65d0acea5",
+      "verified_on": "2026-11-04"
+    },
+    "license_snapshot": {
+      "official_origin": "https://raw.githubusercontent.com/cheaper-inference/OmniRoute/26bf6812c06afb33abeb877160585050c0f5ca5d/LICENSE",
+      "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/omniroute-LICENSE",
+      "sha256": "5f3caa52b2c2ce5dfb40c85404a370d23b6dc3e26a1447d17dc7e56f773b91de",
+      "verified_on": "2026-11-04"
+    },
+    "license": "MIT",
+    "review_depth": "Official routing documentation screening, no code audit or reproduction",
+    "observed_scope": "Documentation includes task type, quality/cost/latency and quota/health factors.",
+    "release_selection": "Documentation pinned at observed main commit, no dependency installed"
+  },
+  "limits": "Targeted primary-source screen, no exhaustive novelty or performance conclusion. Current SCRouter abstract includes utility/security weighting and completion probability. Compare exact-version full text before updating algorithm claims.",
+  "product_comparison_sources": [
+    {
+      "name": "LiteLLM",
+      "official_repository": "https://github.com/BerriAI/litellm",
+      "exact_revision": "570f41daad63e1b728981f36ee4d28b6ebd3acb3",
+      "repository_license": {
+        "key": "other",
+        "name": "Other",
+        "spdx_id": "NOASSERTION",
+        "url": null,
+        "node_id": "MDc6TGljZW5zZTA="
+      },
+      "metadata_snapshot": {
+        "official_origin": "https://api.github.com/repos/BerriAI/litellm",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/LiteLLM-repo.json",
+        "sha256": "4260fce6c19ba168783ff86b6801d3a9ac1e6676994b8dbdb91039a289629d45"
+      },
+      "commit_snapshot": {
+        "official_origin": "https://api.github.com/repos/BerriAI/litellm/commits/main",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/LiteLLM-head.json",
+        "sha256": "883a16d8dc20970918bb64a2e8e1bc76d81e64dd6965253e9cdcd1ed5f7fde66"
+      },
+      "readme_snapshot": {
+        "official_origin": "https://raw.githubusercontent.com/BerriAI/litellm/570f41daad63e1b728981f36ee4d28b6ebd3acb3/README.md",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/LiteLLM-README.md",
+        "sha256": "d301bde190aef0eedd7150f89cc6d4d6f3322ff2a894765951e4a2235ed5b4d6"
+      },
+      "review_depth": "Official README/documentation screening, source implementation audit pending",
+      "license_snapshot": {
+        "official_origin": "https://raw.githubusercontent.com/BerriAI/litellm/570f41daad63e1b728981f36ee4d28b6ebd3acb3/LICENSE",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/LiteLLM-LICENSE",
+        "sha256": "b170d6bf8e8835dd357e011681db028f4d51e2fb0ea892058f56e01fb39b8273"
+      },
+      "license_review": "License text retained. Edition/component-specific permissions require review before reuse."
+    },
+    {
+      "name": "vLLM-Semantic-Router",
+      "official_repository": "https://github.com/vllm-project/semantic-router",
+      "exact_revision": "2145b33d9cb654433491f7737fa1bfd1c8a67e9b",
+      "repository_license": {
+        "key": "apache-2.0",
+        "name": "Apache License 2.0",
+        "spdx_id": "Apache-2.0",
+        "url": "https://api.github.com/licenses/apache-2.0",
+        "node_id": "MDc6TGljZW5zZTI="
+      },
+      "metadata_snapshot": {
+        "official_origin": "https://api.github.com/repos/vllm-project/semantic-router",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/vLLM-Semantic-Router-repo.json",
+        "sha256": "e1fe280d9f1ae372d1f5fd38f0d09876b6a57b0a85819f5c8e1634acb5604995"
+      },
+      "commit_snapshot": {
+        "official_origin": "https://api.github.com/repos/vllm-project/semantic-router/commits/main",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/vLLM-Semantic-Router-head.json",
+        "sha256": "4ad1fc4e8be03b03e470d8769e836c91a584cfdc76817639258bfb8535b625f4"
+      },
+      "readme_snapshot": {
+        "official_origin": "https://raw.githubusercontent.com/vllm-project/semantic-router/2145b33d9cb654433491f7737fa1bfd1c8a67e9b/README.md",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/vLLM-Semantic-Router-README.md",
+        "sha256": "9e4d517976a1d7ba4ff634dfdffea4260b66aed2619b19cc7dc7c128c6dffc8f"
+      },
+      "review_depth": "Official README/documentation screening, source implementation audit pending",
+      "license_snapshot": {
+        "official_origin": "https://raw.githubusercontent.com/vllm-project/semantic-router/2145b33d9cb654433491f7737fa1bfd1c8a67e9b/LICENSE",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/vLLM-Semantic-Router-LICENSE",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      },
+      "license_review": "License text retained. Edition/component-specific permissions require review before reuse."
+    },
+    {
+      "name": "RouteLLM",
+      "official_repository": "https://github.com/lm-sys/RouteLLM",
+      "exact_revision": "0b64fdafe049e596a3f5657c219329f24af24198",
+      "repository_license": {
+        "key": "apache-2.0",
+        "name": "Apache License 2.0",
+        "spdx_id": "Apache-2.0",
+        "url": "https://api.github.com/licenses/apache-2.0",
+        "node_id": "MDc6TGljZW5zZTI="
+      },
+      "metadata_snapshot": {
+        "official_origin": "https://api.github.com/repos/lm-sys/RouteLLM",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/RouteLLM-repo.json",
+        "sha256": "9933c6dcd4d1180151032370c33984b46be09a0140cf62557f6b46fe7a7bd758"
+      },
+      "commit_snapshot": {
+        "official_origin": "https://api.github.com/repos/lm-sys/RouteLLM/commits/main",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/RouteLLM-head.json",
+        "sha256": "12e0c69cfc5d66c748b3be935790bd722c3abed007dbb70ac062ef5f3fcd0c07"
+      },
+      "readme_snapshot": {
+        "official_origin": "https://raw.githubusercontent.com/lm-sys/RouteLLM/0b64fdafe049e596a3f5657c219329f24af24198/README.md",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/RouteLLM-README.md",
+        "sha256": "380ebee5361b8a191d92091639bc2be08e258dd2b4404f804a680f343fa16f0c"
+      },
+      "review_depth": "Official README/documentation screening, source implementation audit pending",
+      "license_snapshot": {
+        "official_origin": "https://raw.githubusercontent.com/lm-sys/RouteLLM/0b64fdafe049e596a3f5657c219329f24af24198/LICENSE",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/RouteLLM-LICENSE",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+      },
+      "license_review": "License text retained. Edition/component-specific permissions require review before reuse."
+    },
+    {
+      "name": "LiteLLM-Auto-Router",
+      "documentation_snapshot": {
+        "official_origin": "https://docs.litellm.ai/docs/auto_router",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/LiteLLM-Auto-Router.html",
+        "sha256": "8b4914fc884da0745a72b7cdee004acfcfa0cdae3bea529d01dddaf779adb6b9"
+      },
+      "exact_revision": "Mutable hosted documentation pinned by SHA-256 at verification",
+      "license": "Provider documentation rights apply, service/API terms require separate review",
+      "review_depth": "Official product documentation screening only"
+    },
+    {
+      "name": "OpenRouter-Auto",
+      "documentation_snapshot": {
+        "official_origin": "https://openrouter.ai/blog/announcements/introducing-the-new-auto-router/",
+        "snapshot_path": "experiments/model-snapshots/product-plan-2026-11-04/OpenRouter-Auto.html",
+        "sha256": "298c976066d1bc6bb94becc3dc39e19c6aae827aa5cf8f482e4bd3bc08723401"
+      },
+      "exact_revision": "Mutable hosted documentation pinned by SHA-256 at verification",
+      "license": "Provider documentation rights apply, service/API terms require separate review",
+      "review_depth": "Official product documentation screening only"
+    }
+  ]
+}

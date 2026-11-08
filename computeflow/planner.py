@@ -60,6 +60,31 @@ def plan(
     if routing_priority not in {"balanced", "cost", "speed", "quality"}:
         raise ValueError("Unsupported routing priority")
     policy = policy or PolicyConfig(name="ComputeFlow V0")
+    if policy.routing_mode == "task_aware":
+        # Opt-in CF-068 heuristic; delegates feasibility/reservation back here.
+        from computeflow.task_router import plan_task_aware
+
+        return plan_task_aware(
+            profile_, budget, models, policy, desired_tier_override=desired_tier,
+            output_allowance=output_allowance, revision=revision,
+            routing_priority=routing_priority, latency_estimates_ms=latency_estimates_ms,
+        )
+    if policy.routing_mode == "bard_sr" and desired_tier is None:
+        from computeflow.local_brain import allocate_bard_sr
+
+        dag_plan = allocate_bard_sr(
+            f"<{profile_.family}_task>",
+            budget,
+            models,
+            policy,
+            task_family_override=profile_.family,
+            quality_floor=min(0.65, policy.quality_target * 0.7),
+        )
+        if dag_plan.quality_floor_satisfied and dag_plan.nodes:
+            first_node = dag_plan.nodes[0]
+            first_plan = dag_plan.assignments[first_node.node_id].primary_plan
+            return first_plan.model_copy(update={"revision": revision})
+        return None
     desired = desired_tier or (
         "small"
         if profile_.difficulty < policy.small_threshold

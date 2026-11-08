@@ -109,8 +109,7 @@ injected from a secret manager, back up that secret under the operator's normal
 secret-management policy instead. Do not put the master key in the same public
 repository or share it with users of other installations.
 
-Prompts are not retained as raw request inputs by default, but saved answers
-and traces can contain prompt fragments. A live request sends its prompt to
+Ordinary execution traces retain prompt hashes rather than raw inputs, but saved answers can contain prompt fragments. Chat conversations intentionally retain raw messages and exact bounded context locally until content deletion; accounting and retry records remain. A live request sends its prompt to
 the selected external provider. Review provider retention terms and local
 backups accordingly.
 
@@ -130,5 +129,4 @@ Live provider model IDs, capability limits, and prices must be entered by the
 operator and are not independently verified. Each live call requires a finite
 best-effort cost cap; this is not a guaranteed provider billing ceiling.
 OpenRouter/Groq and compatible APIs currently use a buffered text-completion
-subset. Native provider protocols, token streaming, chat history, hosted
-accounts, and multi-user workspaces remain future work.
+subset. Buffered native-role chat and local conversation history are available at `/chat`. Token streaming, broader retention controls, hosted accounts and multi-user workspaces remain future work. See `research-review/PRETEST_HANDOFF_2026-11-04.md` for testing gates.

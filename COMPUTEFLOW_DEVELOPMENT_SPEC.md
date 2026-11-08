@@ -1169,3 +1169,14 @@ Owner approved the paired rescue/harm next step. Development protocol and source
 ### 2026-11-03 CF-056 dashboard prototype integration
 
 Owner requested dashboard access to the paired rescue/harm prototype. Research → Rescue & Harm (/paired-gain) now runs bounded synthetic reservation-backed replay with call/token controls and export. Protected API rejects arbitrary files/labels/live overrides. 241 offline tests, dashboard typecheck/build, eight existing browser checks and two new desktop/mobile checks pass. This is interactive synthetic testing; production live routing and research-validation gates are unchanged. See `docs/CF056_DASHBOARD_PAIRED_GAIN.md`; CF-050 real development validation/review remains next.
+
+
+### 2026-11-04 pre-test/resource checkpoint (CF-049/054/057/058)
+
+Fresh remote clone 1a29d50: locked installs, 255 backend tests, typecheck/build and 12 production browser tests pass on macOS. Native-role bounded conversations, retry-safe history/receipts and active-content deletion are implemented. Next updated in the current workspace to official stable 16.4.5 for security advisories; compatible peers, registry/tarball hashes, zero-known-vulnerability audit and 12 browser checks recorded. Frozen studies retain exact prior versions.
+
+Corrected retained v6 resource evidence: 320 fitting records/model calls, 310 completed and 10 abstained, 68,219 known tokens; comparison remains 25/200 records, known subtotal 5,063 and unknown total with a 1,227-token reservation retained. Fitted artifact and saved source maps match; no new hosted calls or label access. Review/test materials and exact next gated task: docs/research-review/PRETEST_HANDOFF_2026-11-04.md. Independent review/account evidence, complete development/power, required baselines, actual matched benchmarks and final paper analysis remain. No paper-launch or human-study completion claimed.
+
+### 2026-11-04 owner product clarification — CF-059
+
+The product target now explicitly includes extensible supported free-tier/paid/optional local inference connections, independent concurrent conversations and task-aware quality/cost/resource/latency routing. Image generation is an explicitly planned new capability branch with its own adapters/accounting/evaluation. Visual rebuilding is deferred until routing contracts stabilize. See docs/TASK_AWARE_PRODUCT_PLAN_v0.1.md and CF-060–067. This is a requirements/planning revision, not implemented modality support or evidence of novel/optimal routing. Historical study inputs and zero-paid NVIDIA authorization are unchanged; paid connectivity grants no new spending. Exact next offline task: CF-060 capability/provenance and task contracts.

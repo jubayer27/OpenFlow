@@ -1,0 +1,70 @@
+{
+  "tasks": [
+    "CF-049",
+    "CF-054",
+    "CF-057",
+    "CF-058"
+  ],
+  "verified_on": "2026-11-04",
+  "base_commit": "1a29d50ae73a22da3f576fc2d7072c049d5acc91",
+  "clean_remote_clone": {
+    "commit": "1a29d50ae73a22da3f576fc2d7072c049d5acc91",
+    "source": "https://github.com/jubayer27/OpenFlow.git",
+    "platform": "macOS-26.6-arm64-arm-64bit",
+    "python": "3.12.14",
+    "install_commands": [
+      "uv sync --locked --all-groups",
+      "npm ci --ignore-scripts"
+    ],
+    "backend_tests": 255,
+    "backend_seconds": 71.22,
+    "dashboard_typecheck": "passed",
+    "dashboard_build": "passed",
+    "managed_browser_tests": 12,
+    "browser_seconds": 21.2,
+    "next_version": "16.3.8",
+    "limitations": "Fresh checkout used this host browser cache. Not a fresh machine, cross-platform check or hosted CI."
+  },
+  "security_update_workspace": {
+    "next_version": "16.4.5",
+    "typecheck": "passed",
+    "build": "passed",
+    "managed_browser_tests": 12,
+    "browser_seconds": 21.5,
+    "npm_known_vulnerabilities": 0,
+    "source_receipt": "docs/security/NEXT_16_4_5_SOURCE_2026-11-04.json",
+    "published_revision": false
+  },
+  "focused_audit_conversation_tests": 13,
+  "focused_seconds": 13.29,
+  "ruff": "passed",
+  "diff_check": "passed",
+  "warnings": [
+    "Existing Starlette/httpx TestClient deprecation warning",
+    "Node NO_COLOR/FORCE_COLOR test-runner warning"
+  ],
+  "local_http_checks": {
+    "http://127.0.0.1:8000/health/ready": 200,
+    "http://127.0.0.1:3000/chat": 200,
+    "http://127.0.0.1:3000/paired-gain": 200
+  },
+  "private_label_files_opened": 0,
+  "hosted_model_calls": 0,
+  "paid_calls": 0,
+  "new_real_fitting_or_replay": false,
+  "independent_review_claimed": false,
+  "paper_submission_ready": false,
+  "file_sha256": {
+    "computeflow/conversations.py": "6f9b0e7458e44418a2f4a910ce266ba0c7f84f251336d88466471593efcbc64c",
+    "computeflow/research/readiness.py": "061e29749496717fab09511f3e103f2023a3acd9256bf71bc3355dae3b2c866f",
+    "computeflow/api.py": "81ef3ab17fafa7c46d0b3fa760f341535f3ae3404ee1d19ab68440dc284dc669",
+    "computeflow/contracts.py": "c3d856785b07cdc1992d2a62982042c348f4b4f207751dbebee4da9791d5d21f",
+    "computeflow/controller.py": "c59df7cce0c969849285e13563d2bafff805896ec4418c12159b2c65cf57a871",
+    "computeflow/live_provider.py": "fd0895d2ea678824316519672d1b782cad0c6fb41e338b1787cec6dea4c1925f",
+    "apps/dashboard/components/chat.tsx": "88991540327a244d71dd7e149a2637d04577ce3b2f9bf566104b2d55e709e8e1",
+    "apps/dashboard/components/paired-gain.tsx": "bbd2f03ec42d91a93e6749b71e85e3e2b7806edda849379e97e4f2684b7f2351",
+    "apps/dashboard/package.json": "4609d0d312e179a726a3d2ed9eb75228ea95004566d91f177016e265b352ff76",
+    "package-lock.json": "72b12f3bddcef709b2152357d82a1ee2aa84ba54fa028934b1fb34e6a8c263e7",
+    "uv.lock": "b7ede66c2614806e766274d9986543f6f3c9b748380911abe15017e39b826ae7"
+  }
+}

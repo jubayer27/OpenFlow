@@ -1,0 +1,96 @@
+{
+  "version": "development-readiness-v1",
+  "verified_at": "2026-11-04T00:53:55.287009+00:00",
+  "collection": {
+    "manifest_sha256": "a8a04b8976f35bccd31cadd2cbd6f69c55f3fbac41394a246988605f697e7616",
+    "checksums_sha256": "c6ba9cab9b2b5246900ff7cb88da028209033a180f4dde24a4e5e9f52a149a4c",
+    "bundle_checksums_verified": true,
+    "source_manifest_consistent": true,
+    "retained_source_matches": true,
+    "source_changed": [],
+    "status": "completed",
+    "expected_items": 320,
+    "observed_items": 320,
+    "manifest_count_matches": true,
+    "complete": true,
+    "dispatched_model_calls": 320,
+    "duplicate_rows": 0,
+    "status_counts": {
+      "completed": 310,
+      "abstained": 10
+    },
+    "split_counts": {
+      "calibration": 160,
+      "train": 160
+    },
+    "unknown_usage_rows": 0,
+    "known_token_subtotal": 68219,
+    "total_tokens": 68219,
+    "unresolved_admissions": 0,
+    "uncertain_reserved_tokens": 0,
+    "reservation_violation_rows": 0,
+    "usage_followup": []
+  },
+  "comparison": {
+    "manifest_sha256": "082288cb94b1a079d7aeb549fe37b60e6f5207374d43a54aa5024a331bdb2c02",
+    "checksums_sha256": "338f83554ac6eb7cba45076f5fa41bce58051c44cef313d29f868f77e4290bdb",
+    "bundle_checksums_verified": true,
+    "source_manifest_consistent": true,
+    "retained_source_matches": true,
+    "source_changed": [],
+    "status": "halted",
+    "expected_items": 200,
+    "observed_items": 25,
+    "manifest_count_matches": true,
+    "complete": false,
+    "dispatched_model_calls": 25,
+    "duplicate_rows": 0,
+    "status_counts": {
+      "completed": 22,
+      "abstained": 2,
+      "provider_failed": 1
+    },
+    "split_counts": {
+      "test": 25
+    },
+    "unknown_usage_rows": 1,
+    "known_token_subtotal": 5063,
+    "total_tokens": null,
+    "unresolved_admissions": 0,
+    "uncertain_reserved_tokens": 1227,
+    "reservation_violation_rows": 0,
+    "usage_followup": [
+      {
+        "request_id": "76864486-c2ae-45b9-8e91-433f9123ba89",
+        "stop_reason": "study_stopped_after_provider_error",
+        "retained_tokens": 1227,
+        "resolution": "Provider usage/billing evidence required; do not retry"
+      }
+    ]
+  },
+  "checks": {
+    "training_collection_complete": true,
+    "training_is_development_only": true,
+    "quality_rows_match": true,
+    "quality_dataset_matches": true,
+    "comparison_uses_quality": true,
+    "task_ids_disjoint": true,
+    "retained_source_consistent": true,
+    "comparison_complete": false,
+    "all_usage_known": false,
+    "no_reservation_violations": true
+  },
+  "quality_sha256": "2f39da7635d00d4af00a6adfdd07eec3709a3e5219393f4abb4d158ed38f3e94",
+  "quality_file_sha256": "bbeb7e0902d2fdf251e135f52889a77a9c8ead07771de803c7e583fe0647ea10",
+  "action_cells": 52,
+  "supported_action_cells": 32,
+  "open_evidence_checks": [
+    "comparison_complete",
+    "all_usage_known"
+  ],
+  "provider_calls_this_audit": 0,
+  "label_files_opened": 0,
+  "dispatch_permitted": false,
+  "paper_submission_ready": false,
+  "notice": "Internal integrity audit, not independent review, quota verification, power closure, source authentication or official-test authorization. A local frozen flag is insufficient."
+}

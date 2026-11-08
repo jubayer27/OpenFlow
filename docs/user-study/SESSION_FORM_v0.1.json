@@ -1,0 +1,28 @@
+{
+  "version": "formative-usability-session-v0.1",
+  "status": "blank_template_not_collected_data",
+  "participant_pseudonym": null,
+  "session_date": null,
+  "consent_record_id": null,
+  "withdrawal_contact_provided": false,
+  "product_commit_and_patch_manifest": null,
+  "execution_mode": null,
+  "provider_model_snapshot": null,
+  "approved_resource_cap_receipt": null,
+  "task_order": [],
+  "tasks": [
+    {"id": "configure", "unaided_completion": null, "elapsed_seconds": null, "assistance_count": null, "error_categories": [], "notes_without_secrets": null},
+    {"id": "chat_context", "unaided_completion": null, "elapsed_seconds": null, "assistance_count": null, "error_categories": [], "notes_without_secrets": null},
+    {"id": "budget_receipt", "unaided_completion": null, "elapsed_seconds": null, "assistance_count": null, "error_categories": [], "notes_without_secrets": null},
+    {"id": "format_vs_correctness", "unaided_completion": null, "elapsed_seconds": null, "assistance_count": null, "error_categories": [], "notes_without_secrets": null},
+    {"id": "failure_cancel_unknown_usage", "unaided_completion": null, "elapsed_seconds": null, "assistance_count": null, "error_categories": [], "notes_without_secrets": null},
+    {"id": "history_privacy", "unaided_completion": null, "elapsed_seconds": null, "assistance_count": null, "error_categories": [], "notes_without_secrets": null}
+  ],
+  "satisfaction_1_very_dissatisfied_to_5_very_satisfied": null,
+  "receipt_comprehension_1_very_unclear_to_5_very_clear": null,
+  "rating_instrument": "Project-specific ordinal questions; not a validated usability scale",
+  "optional_comments_without_prompts_or_answers": null,
+  "missing_or_withdrawn_reason": null,
+  "raw_prompt_answer_audio_video_collection": false,
+  "notice": "Decide sample, task order, comparator, scoring, retention and ethics requirements before collection. Nulls are missing, never zero or success. Do not place credentials, private prompts, answers or participant names here."
+}

@@ -1,3 +1,27 @@
+export type Provider = {
+  id: string;
+  name: string;
+  synthetic: boolean;
+  enabled?: boolean;
+  health: string;
+  credential_status: string;
+  models: string[];
+  base_url?: string;
+  model_config?: Array<{
+    alias: string;
+    provider_model_id: string;
+    tier: string;
+    context_limit: number;
+    output_limit: number;
+    input_micro_usd_per_1k: number;
+    output_micro_usd_per_1k: number;
+    price_source: string;
+    price_checked_on: string;
+    token_parameter: string;
+    input_token_overhead?: number;
+  }>;
+};
+
 export type Plan = {
   revision: number; model_id: string; tier: string; max_output_tokens: number;
   reserved_tokens: number; reserved_micro_usd: number; reason: string;

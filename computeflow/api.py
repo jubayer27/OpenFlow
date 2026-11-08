@@ -40,6 +40,7 @@ from computeflow.registry import MODELS, catalog
 from computeflow.research.gain_demo import GainDemoRequest, run_gain_demo
 from computeflow.service import RequestService
 from computeflow.storage import Store
+from computeflow.task_router import analyze
 
 
 @lru_cache
@@ -255,22 +256,48 @@ def profile_endpoint(request: ExecuteRequest) -> dict:
 @app.post("/v1/plan")
 def plan_endpoint(request: ExecuteRequest) -> dict:
     policy = validate_request(request)
-    task_profile = profile(request.prompt)
+    task_analysis = (
+        analyze(request.prompt)
+        if policy.routing_mode in ("task_aware", "compound", "bard_sr")
+        else None
+    )
+    task_profile = task_analysis.to_profile() if task_analysis else profile(request.prompt)
     pool = tuple(
         m
         for m in catalog(get_store(), request.execution_mode)
         if m.enabled and (request.model_pool is None or m.id in request.model_pool)
     )
-    selected = plan(
-        task_profile,
-        request.constraints,
-        pool,
-        policy,
-        routing_priority=request.routing_priority,
-        latency_estimates_ms=get_store().recent_model_latency_stats(),
-    )
+    bard_dag = None
+    if policy.routing_mode == "bard_sr":
+        from computeflow.local_brain import allocate_bard_sr
+
+        bard_dag = allocate_bard_sr(
+            request.prompt,
+            request.constraints,
+            pool,
+            policy,
+            expected_format=request.expected_format,
+            task_family_override=request.task_family,
+            quality_floor=min(0.65, policy.quality_target * 0.7),
+        )
+        selected = (
+            bard_dag.assignments[bard_dag.nodes[0].node_id].primary_plan
+            if bard_dag.quality_floor_satisfied and bard_dag.nodes
+            else None
+        )
+    else:
+        selected = plan(
+            task_profile,
+            request.constraints,
+            pool,
+            policy,
+            routing_priority=request.routing_priority,
+            latency_estimates_ms=get_store().recent_model_latency_stats(),
+        )
     return {
         "profile": task_profile.model_dump(),
+        "task_analysis": task_analysis.model_dump() if task_analysis else None,
+        "subtask_dag": bard_dag.model_dump() if bard_dag else None,
         "plan": selected.model_dump() if selected else None,
         "estimate_only": True,
         "synthetic": request.execution_mode == "mock",

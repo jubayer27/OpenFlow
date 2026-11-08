@@ -24,3 +24,7 @@ The mock build can support formative usability feedback about interface tasks on
 Collect pseudonymous participant/task IDs, unaided completion, assistance, elapsed time, observed errors, prespecified satisfaction ratings and optional comments. Explain collection and retention; permit withdrawal under the consent protocol. Do not collect provider credentials, private prompts or raw answers by default. No tracking is enabled by this document.
 
 Report recruited and analyzed counts, recruitment context, missing data, negative feedback, uncertainty and limitations alongside outcomes. Retain original observations and the scoring rules. A paper statement should name the studied sample and tasks (for example, “N of M participants completed task T unaided”), using actual values only after the study. Do not present proposed tasks or empty templates as completed studies.
+
+## Execution materials — 2026-11-04
+
+Blank session observations, facilitator tasks/completion criteria and a consent explanation draft are in `docs/user-study/`. These are prepared materials only. Sample size, comparator/order, timing/assistance rules, retention and applicable institutional requirements still need decisions before collection. Current buffered chat and synthetic lab have managed desktop/mobile browser acceptance; no participant data or real-answer satisfaction is inferred.

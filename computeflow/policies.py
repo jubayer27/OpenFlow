@@ -20,6 +20,13 @@ def ensure_defaults(store: Store) -> None:
         ("always-large-v0", "Always large", "always_large"),
         ("cascade-v0", "Greedy cascade", "cascade"),
         ("model-only-v0", "ComputeFlow model only", "model_only"),
+        ("task-aware-v1", "Task-aware heuristic router", "task_aware"),
+        ("compound-v1", "Compound DAG and Step-Verified Micro-Router", "compound"),
+        ("bard-sr-v1", "Local Brain BARD-SR Sub-Task Router", "bard_sr"),
     ):
-        config = PolicyConfig(name=name, routing_mode=mode, adaptive_tokens=mode == "adaptive")
+        config = PolicyConfig(
+            name=name,
+            routing_mode=mode,
+            adaptive_tokens=mode in ("adaptive", "compound", "bard_sr"),
+        )
         store.add_policy(policy_id, config.model_dump(), checksum(config))

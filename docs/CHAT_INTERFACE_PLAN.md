@@ -1,6 +1,6 @@
 # OpenFlow routed chat — next product phase
 
-Recorded 2026-10-15; direction updated 2026-10-18. The owner now prioritizes connected-model routing implementation, with further dataset training later. CF-045 durable retry protection is implemented; remaining conversation/UI steps are planned. The existing buffered chat-completions API is a starting point, not proof of a complete chat product.
+Recorded 2026-10-15; direction updated 2026-10-18. The owner now prioritizes connected-model routing implementation, with further dataset training later. CF-045 durable retry protection is implemented; buffered context/history/UI and active-content deletion are implemented; streaming and broader privacy/live acceptance remain. The existing buffered chat-completions API is a starting point, not proof of a complete chat product.
 
 ## User experience
 
@@ -26,4 +26,4 @@ Offer balanced, cost, speed, and measured-quality preferences only when the unde
 - Mobile/desktop usability and accessibility are checked using an isolated local test server.
 - General-chat quality and routing benefit are evaluated separately from the GSM8K study. No production-quality or “optimal route” claim follows from synthetic UI tests.
 
-Next implementation task: CF-054 native role-preserving bounded context and persistent conversation storage/UI. See `OPENFLOW_UPDATE_2026-10-18.md` for the later dataset-training contract and research limitations.
+Current implementation: `/chat` provides buffered native-role context, persistent conversations, retry-safe sends, receipts, cancellation and content deletion; 12 managed browser checks pass. Answers are rendered as escaped text. Markdown rendering and streaming remain later product work. Next CF-054 acceptance task: approved real-provider chat verification and wider privacy/platform coverage. See `OPENFLOW_UPDATE_2026-10-18.md` for the later dataset-training contract and research limitations.

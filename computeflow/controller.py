@@ -16,15 +16,29 @@ from computeflow.contracts import (
     Usage,
     UtilityEstimate,
 )
+from computeflow.dag import compile_workflow_dag
 from computeflow.durable_ledger import DurableBudgetLedger
 from computeflow.generation import current_settings
-from computeflow.planner import plan, profile
+from computeflow.local_brain import (
+    SubTaskDAGPlan,
+    allocate_bard_sr,
+    resolve_node_output_harm_free,
+    verify_and_plan_surgical_repair,
+)
+from computeflow.micro_router import (
+    build_step_structured_prompt,
+    decide_micro_route,
+    selective_step_verified_synthesis,
+)
+from computeflow.planner import estimate_tokens, plan, profile
 from computeflow.policies import ensure_defaults
 from computeflow.provider import MockProvider
 from computeflow.registry import catalog
 from computeflow.research.data import digest
 from computeflow.research.quality import QualityArtifact, response_estimate, select_action
 from computeflow.storage import Store
+from computeflow.task_router import analyze
+from computeflow.verifiers import StepVerificationResult, verify_step_structure
 
 
 def create_request(request: ExecuteRequest, store: Store) -> str:
@@ -70,7 +84,12 @@ async def execute(
         raise ValueError("Calibrated policy requires its exact frozen quality artifact")
     if initial_output_allowance is not None and initial_output_allowance < 1:
         raise ValueError("Initial output allowance must be positive")
-    task_profile = profile(request.prompt)
+    task_analysis = (
+        analyze(request.prompt)
+        if policy.routing_mode in ("task_aware", "compound", "bard_sr")
+        else None
+    )
+    task_profile = task_analysis.to_profile() if task_analysis else profile(request.prompt)
     if request.task_family is not None:
         task_profile = task_profile.model_copy(update={"family": request.task_family})
     models = tuple(
@@ -88,6 +107,68 @@ async def execute(
     ledger = DurableBudgetLedger(request.constraints, store, request_id)
     store.set_status(request_id, "planning")
     store.event(request_id, "profiled", task_profile.model_dump())
+    if task_analysis is not None:
+        # Prompt-free category/score explanation only.
+        store.event(request_id, "task_analysis", task_analysis.model_dump())
+    active_prompt = request.prompt
+    workflow_dag = (
+        compile_workflow_dag(task_profile, request.constraints)
+        if policy.routing_mode == "compound"
+        else None
+    )
+    if workflow_dag is not None:
+        active_prompt = build_step_structured_prompt(
+            request.prompt,
+            task_family=task_profile.family,
+            expected_format=request.expected_format,
+        )
+        task_profile = task_profile.model_copy(
+            update={
+                "context_tokens": max(
+                    task_profile.context_tokens, estimate_tokens(active_prompt)
+                )
+            }
+        )
+        store.event(request_id, "dag_compiled", workflow_dag.model_dump())
+    bard_dag: SubTaskDAGPlan | None = None
+    if policy.routing_mode == "bard_sr":
+        bard_dag = allocate_bard_sr(
+            request.prompt,
+            request.constraints,
+            models,
+            policy,
+            expected_format=request.expected_format,
+            task_family_override=request.task_family,
+            quality_floor=min(0.65, policy.quality_target * 0.7),
+        )
+        # Emit prompt-free sub-task DAG allocation receipt
+        store.event(
+            request_id,
+            "bard_sr_allocated",
+            {
+                "brain_version": bard_dag.brain_version,
+                "decomposition_source": bard_dag.decomposition_source,
+                "is_multi_node": bard_dag.is_multi_node,
+                "node_count": len(bard_dag.nodes),
+                "nodes": [
+                    {
+                        "node_id": n.node_id,
+                        "family": n.family,
+                        "difficulty": n.difficulty,
+                        "criticality": n.criticality,
+                        "verifier_kind": n.verifier_kind,
+                        "depends_on": n.depends_on,
+                    }
+                    for n in bard_dag.nodes
+                ],
+                "assignments": {
+                    k: v.model_dump() for k, v in bard_dag.assignments.items()
+                },
+                "aggregate_quality_lower": bard_dag.aggregate_quality_lower,
+                "quality_floor_satisfied": bard_dag.quality_floor_satisfied,
+                "abstain_reason": bard_dag.abstain_reason,
+            },
+        )
     store.event(
         request_id,
         "policy_snapshot",
@@ -106,6 +187,7 @@ async def execute(
     )
     plans = []
     evaluations = []
+    compound_candidates: list[tuple[str | None, StepVerificationResult]] = []
     answer = None
     aggregate_usage = Usage(input_tokens=0, output_tokens=0)
     unknown_usage = False
@@ -113,19 +195,47 @@ async def execute(
     status = RequestStatus.ABSTAINED
     stop_reason = "no_feasible_plan"
     latency_estimates_ms = store.recent_model_latency_stats()
-    selected = select_action(
-        quality_artifact, task_profile, ledger.remaining_budget(), models, policy
-    ) if policy.routing_mode == "calibrated" else plan(
-        task_profile,
-        ledger.remaining_budget(),
-        models,
-        policy,
-        routing_priority=request.routing_priority,
-        latency_estimates_ms=latency_estimates_ms,
-        output_allowance=initial_output_allowance,
+    selected = (
+        select_action(
+            quality_artifact, task_profile, ledger.remaining_budget(), models, policy
+        )
+        if policy.routing_mode == "calibrated"
+        else (
+            bard_dag.assignments[bard_dag.nodes[0].node_id].primary_plan
+            if (
+                policy.routing_mode == "bard_sr"
+                and bard_dag is not None
+                and bard_dag.quality_floor_satisfied
+                and bard_dag.nodes
+            )
+            else None
+        )
+        if policy.routing_mode == "bard_sr"
+        else plan(
+            task_profile,
+            ledger.remaining_budget(),
+            models,
+            policy,
+            routing_priority=request.routing_priority,
+            latency_estimates_ms=latency_estimates_ms,
+            output_allowance=initial_output_allowance,
+        )
     )
     active_action = None
     active_model = None
+    bard_node_idx = 0
+    bard_node_candidates: dict[str, list[tuple[str | None, StepVerificationResult]]] = {}
+    bard_completed_outputs: list[tuple[str, str]] = []
+    if policy.routing_mode == "bard_sr" and bard_dag is not None:
+        if not bard_dag.quality_floor_satisfied:
+            stop_reason = bard_dag.abstain_reason or "insufficient_budget_for_quality_floor"
+        elif bard_dag.nodes:
+            first_node = bard_dag.nodes[0]
+            active_prompt = build_step_structured_prompt(
+                first_node.sub_prompt,
+                task_family=first_node.family,
+                expected_format=first_node.expected_format,
+            )
 
     try:
         for step in range(policy.max_steps):
@@ -136,7 +246,18 @@ async def execute(
                 )
                 break
             if selected is None:
-                status, stop_reason = RequestStatus.BUDGET_EXHAUSTED, "no_feasible_action"
+                if (
+                    policy.routing_mode == "bard_sr"
+                    and bard_dag is not None
+                    and not bard_dag.quality_floor_satisfied
+                ):
+                    status = RequestStatus.ABSTAINED
+                    stop_reason = (
+                        bard_dag.abstain_reason
+                        or "insufficient_budget_for_quality_floor"
+                    )
+                else:
+                    status, stop_reason = RequestStatus.BUDGET_EXHAUSTED, "no_feasible_action"
                 break
             action_id = str(uuid4())
             if not ledger.reserve(action_id, selected):
@@ -170,14 +291,14 @@ async def execute(
                 dispatch_started = time.monotonic()
                 generation = (
                     MockProvider().generate(
-                        request.prompt,
+                        active_prompt,
                         selected.max_output_tokens,
                         model_id=model.id,
                         scenario=request.mock_scenario,
                         expected_format=request.expected_format,
                         attempt=step + 1,
                     ) if model.synthetic else live_provider.generate(
-                        store, model, request.prompt, selected.max_output_tokens,
+                        store, model, active_prompt, selected.max_output_tokens,
                         **({"messages": request.messages} if request.messages is not None else {}),
                     )
                 )
@@ -224,7 +345,71 @@ async def execute(
             trigger = observation.error or (
                 "truncation" if observation.finish_reason == "length" else None
             )
-            if observation.error:
+            step_verification: StepVerificationResult | None = None
+            bard_repair_plan = None
+            bard_repair_prompt = active_prompt
+            if policy.routing_mode in ("compound", "bard_sr"):
+                if (
+                    policy.verification_enabled
+                    and request.constraints.max_verification_calls > 0
+                    and ledger.reserve_verification()
+                ):
+                    store.event(
+                            request_id,
+                            "verification_started",
+                            {
+                                "kind": "discriminative_step_structure",
+                                "model_call": False,
+                                "budget": asdict(ledger.snapshot()),
+                            },
+                        )
+                if policy.routing_mode == "bard_sr" and bard_dag is not None and bard_node_idx < len(bard_dag.nodes):
+                    curr_node = bard_dag.nodes[bard_node_idx]
+                    curr_assign = bard_dag.assignments[curr_node.node_id]
+                    step_verification, bard_repair_plan, bard_repair_prompt = (
+                        verify_and_plan_surgical_repair(
+                            curr_node,
+                            curr_assign,
+                            observation.answer,
+                            observation.finish_reason,
+                            ledger.remaining_budget(),
+                            models,
+                            error=observation.error,
+                            reasoning_tokens=(
+                                observation.usage.reasoning_tokens if observation.usage else 0
+                            ),
+                            revision=len(plans) + 1,
+                        )
+                    )
+                    bard_node_candidates.setdefault(curr_node.node_id, []).append(
+                        (observation.answer, step_verification)
+                    )
+                else:
+                    step_verification = verify_step_structure(
+                        request.prompt,
+                        observation.answer,
+                        observation.finish_reason,
+                        error=observation.error,
+                        expected_format=request.expected_format,
+                        task_family=task_profile.family,
+                        reasoning_tokens=(
+                            observation.usage.reasoning_tokens if observation.usage else 0
+                        ),
+                    )
+                compound_candidates.append((observation.answer, step_verification))
+                trigger = (
+                    None
+                    if step_verification.state == "step_verified"
+                    else step_verification.state
+                )
+                estimate = UtilityEstimate(
+                    validity=step_verification.validity,
+                    quality_hat=step_verification.confidence,
+                    uncertainty=round(1.0 - step_verification.confidence, 4),
+                    signal=step_verification.signal,
+                    failure_category=step_verification.failure_category,
+                )
+            elif observation.error:
                 estimate = UtilityEstimate(
                     validity="invalid", signal="provider_error", failure_category="provider_failure"
                 )
@@ -297,6 +482,174 @@ async def execute(
                 )
                 stop_reason = "usage_unknown_no_further_dispatch"
                 break
+            if (
+                policy.routing_mode == "bard_sr"
+                and bard_dag is not None
+                and step_verification is not None
+                and bard_node_idx < len(bard_dag.nodes)
+            ):
+                curr_node = bard_dag.nodes[bard_node_idx]
+                node_cands = bard_node_candidates.get(curr_node.node_id, [])
+                # If node is unverified, we haven't repaired this node yet, and surgical repair is feasible:
+                if (
+                    step_verification.state != "step_verified"
+                    and len(node_cands) == 1
+                    and bard_repair_plan is not None
+                    and step + 1 < policy.max_steps
+                ):
+                    active_prompt = bard_repair_prompt
+                    store.event(
+                        request_id,
+                        "replanned",
+                        {
+                            "reason": bard_repair_plan.reason,
+                            "node_id": curr_node.node_id,
+                            "micro_route_action": "surgical_node_repair",
+                            "previous": selected.model_dump(),
+                            "next": bard_repair_plan.model_dump(),
+                            "estimate_status": "bard_sr_surgical_repair",
+                            "reservation_admitted": False,
+                        },
+                    )
+                    selected = bard_repair_plan
+                    continue
+
+                # Resolve current sub-task node via harm-free Phi_synth
+                node_ans, node_best_idx, node_synth_reason = resolve_node_output_harm_free(
+                    curr_node, node_cands
+                )
+                store.event(
+                    request_id,
+                    "subtask_resolved",
+                    {
+                        "node_id": curr_node.node_id,
+                        "selected_attempt_index": node_best_idx,
+                        "reason": node_synth_reason,
+                        "attempt_count": len(node_cands),
+                    },
+                )
+                if node_ans is not None:
+                    bard_completed_outputs.append((curr_node.title, node_ans))
+                    answer = (
+                        node_ans
+                        if len(bard_dag.nodes) == 1 or request.expected_format == "json"
+                        else "\n\n".join(f"[{title}]\n{out}" for title, out in bard_completed_outputs)
+                    )
+
+                # Advance to next sub-task node if any remain
+                if bard_node_idx + 1 < len(bard_dag.nodes) and step + 1 < policy.max_steps:
+                    bard_node_idx += 1
+                    next_node = bard_dag.nodes[bard_node_idx]
+                    next_assign = bard_dag.assignments.get(next_node.node_id)
+                    if next_assign is None:
+                        status, stop_reason = RequestStatus.ABSTAINED, f"missing_assignment_{next_node.node_id}"
+                        break
+                    prev_context = (
+                        f"Verified output from {curr_node.title}:\n{node_ans}\n\n"
+                        if node_ans
+                        else ""
+                    )
+                    active_prompt = build_step_structured_prompt(
+                        f"{prev_context}Now complete {next_node.title}: {next_node.sub_prompt}",
+                        task_family=next_node.family,
+                        expected_format=next_node.expected_format,
+                    )
+                    selected = next_assign.primary_plan.model_copy(
+                        update={"revision": len(plans) + 1}
+                    )
+                    continue
+
+                # All sub-task nodes completed
+                best_ver = (
+                    node_cands[node_best_idx][1]
+                    if 0 <= node_best_idx < len(node_cands)
+                    else step_verification
+                )
+                if answer is not None and best_ver.state in ("step_verified", "unverified_bare"):
+                    status = RequestStatus.COMPLETED
+                    stop_reason = f"bard_sr_{node_synth_reason}"
+                else:
+                    status = (
+                        RequestStatus.PROVIDER_FAILED
+                        if observation.error
+                        else RequestStatus.ABSTAINED
+                    )
+                    stop_reason = f"bard_sr_unverified_{best_ver.state}"
+                break
+            if policy.routing_mode == "compound" and step_verification is not None:
+                decision = (
+                    decide_micro_route(
+                        task_profile,
+                        ledger.remaining_budget(),
+                        models,
+                        policy,
+                        selected,
+                        step_verification,
+                        original_prompt=request.prompt,
+                        expected_format=request.expected_format,
+                        previous_answer=observation.answer,
+                        routing_priority=request.routing_priority,
+                        latency_estimates_ms=latency_estimates_ms,
+                    )
+                    if step + 1 < policy.max_steps
+                    else None
+                )
+                if decision is None or decision.action == "stop" or decision.next_plan is None:
+                    synth_ans, synth_idx, synth_reason = selective_step_verified_synthesis(
+                        request.prompt,
+                        compound_candidates,
+                        expected_format=request.expected_format,
+                        task_family=task_profile.family,
+                    )
+                    if synth_ans is not None:
+                        answer = synth_ans
+                    store.event(
+                        request_id,
+                        "compound_synthesized",
+                        {
+                            "selected_step_index": synth_idx,
+                            "reason": synth_reason,
+                            "candidate_count": len(compound_candidates),
+                        },
+                    )
+                    best_ver = (
+                        compound_candidates[synth_idx][1]
+                        if 0 <= synth_idx < len(compound_candidates)
+                        else step_verification
+                    )
+                    if answer is not None and best_ver.state in ("step_verified", "unverified_bare"):
+                        status = RequestStatus.COMPLETED
+                        stop_reason = f"compound_{synth_reason}"
+                    else:
+                        status = (
+                            RequestStatus.PROVIDER_FAILED
+                            if observation.error
+                            else RequestStatus.ABSTAINED
+                        )
+                        stop_reason = decision.reason if decision else "compound_step_cap"
+                    break
+                active_prompt = build_step_structured_prompt(
+                    request.prompt,
+                    task_family=task_profile.family,
+                    expected_format=request.expected_format,
+                    preserved_prefix_steps=decision.preserved_prefix_steps,
+                )
+                store.event(
+                    request_id,
+                    "replanned",
+                    {
+                        "reason": decision.reason,
+                        "micro_route_action": decision.action,
+                        "estimated_signed_gain": decision.estimated_signed_gain,
+                        "preserved_prefix_steps": len(decision.preserved_prefix_steps),
+                        "previous": selected.model_dump(),
+                        "next": decision.next_plan.model_dump(),
+                        "estimate_status": "compound_signed_gain",
+                        "reservation_admitted": False,
+                    },
+                )
+                selected = decision.next_plan
+                continue
             if policy.routing_mode == "calibrated":
                 current = (
                     (0.0, 0.0, 0.0) if observation.answer is None or signal == "json_invalid"
@@ -382,6 +735,38 @@ async def execute(
             selected = next_plan
         else:
             status, stop_reason = RequestStatus.ABSTAINED, "controller_step_cap"
+        if (
+            policy.routing_mode == "compound"
+            and compound_candidates
+            and status in (RequestStatus.ABSTAINED, RequestStatus.BUDGET_EXHAUSTED)
+            and not ledger.snapshot().violations
+            and not stop_reason.startswith("compound_")
+        ):
+            synth_ans, synth_idx, synth_reason = selective_step_verified_synthesis(
+                request.prompt,
+                compound_candidates,
+                expected_format=request.expected_format,
+                task_family=task_profile.family,
+            )
+            if synth_ans is not None:
+                answer = synth_ans
+            best_ver = (
+                compound_candidates[synth_idx][1]
+                if 0 <= synth_idx < len(compound_candidates)
+                else compound_candidates[-1][1]
+            )
+            if answer is not None and best_ver.state in ("step_verified", "unverified_bare"):
+                store.event(
+                    request_id,
+                    "compound_synthesized",
+                    {
+                        "selected_step_index": synth_idx,
+                        "reason": f"fallback_{synth_reason}",
+                        "candidate_count": len(compound_candidates),
+                    },
+                )
+                status = RequestStatus.COMPLETED
+                stop_reason = f"compound_fallback_{synth_reason}"
     except asyncio.CancelledError:
         if active_action is not None:
             ledger.settle(active_action, None, active_model)
