@@ -1,0 +1,73 @@
+{
+  "abort_after_chunks": 1,
+  "accounting": "Each paid call has its own DurableBudgetLedger reservation before dispatch, priced on the byte envelope (UTF-8 bytes + 256) at the 30-minute cache-write input rate plus the output cap at the output rate. Known calls settle at the class-aware cost computed from usage.prompt_tokens_details (cached_tokens, cache_write_tokens). The study-wide cap counts known costs plus the full reservation of every call with unknown usage, and refuses a call that could cross it. Unknown usage on a non-stream-abort call halts the study.",
+  "analysis": "Per condition: billing-class shares of input; flat versus class-aware cost and relative error; reservation breaches of the billed (class-aware) cost under four rules (uncached or cache-write input rate, byte envelope or exact prompt tokens); cached share by position in shared_prefix; usage-chunk-missing counts for streams. Billing of aborted streams is measured afterwards from the owner's OpenAI usage export for 2026-12-09 UTC: export totals minus the CF-166 receipts (274 requests, 250,301 input, 11,024 output) minus all CF-171 calls with known usage. This requires that no other request uses the same OpenAI project on 2026-12-09 UTC; otherwise the abort-billing result is reported as not identifiable.",
+  "base_url": "https://api.openai.com/v1",
+  "chars_per_token_plan": 4,
+  "connection_id": "7d3ce416-cae7-4620-b5da-dbb7f0a8a1f4",
+  "context_limit": 272000,
+  "design": {
+    "local": "Free. Models qwen3.5:0.8b and qwen3.5:4b on local Ollama 0.35.0; prompts built from pinned FinQA test filings at the target sizes; one native /api/chat call with num_ctx sized by ollama_num_ctx and one /v1 chat completion per size, output capped at 1 token.",
+    "openai": "Paid. gpt-6-luna via Chat Completions, reasoning_effort none, sequential calls. short_unique: 30 unique ~600-token prompts (below the 1,024-token cache minimum), 16-token output cap. long_unique: 30 unique ~6,000-token prompts (nonce at the start so no prefix is shared), 16-token cap. shared_prefix: 10 groups x 4 calls sharing one ~6,000-token prefix, 16-token cap. aborted_stream: 20 unique ~3,000-token prompts asking for a 300-word summary, stream with include_usage, client closes the connection after the first content chunk, 400-token cap. completed_stream: 10 identical-design controls streamed to the end."
+  },
+  "estimated_cost_usd": "about 0.07 (about 480k input tokens, nearly all at the cache-write rate, plus outputs)",
+  "frozen_on": "2026-12-09 Asia/Kuala_Lumpur, before any CF-171 call",
+  "hypotheses": {
+    "H1": "In long_unique (unique prompts >= 1,024 tokens), most input tokens are billed in the 30-minute cache-write class, so the flat ledger under-states cost by about 20% of input cost.",
+    "H2": "A reservation priced at the uncached input rate on exact prompt tokens is exceeded by the billed cost on most long_unique calls with a 16-token output cap; a reservation at the cache-write rate is never exceeded (zero breaches, any class mix).",
+    "H3": "In shared_prefix, calls after the first in each group are billed mostly as cached reads, so the flat ledger over-states cost for them.",
+    "H4": "Every aborted_stream call ends with no usage chunk (usage unknown); every completed_stream call reports usage.",
+    "H5": "Ollama /v1 reports fewer prompt tokens than the native API for prompts above its 4,096-token default context; prompt_truncation_suspected flags the larger truncations with no false alarms on untruncated prompts."
+  },
+  "input_overhead": 256,
+  "local_context_limit": 32768,
+  "local_models": [
+    "qwen3.5:0.8b",
+    "qwen3.5:4b"
+  ],
+  "local_prompt_tokens": [
+    1000,
+    2000,
+    3000,
+    3800,
+    4500,
+    6000,
+    8000,
+    12000
+  ],
+  "long_tokens": 6000,
+  "model": "gpt-6-luna",
+  "n_aborted": 20,
+  "n_completed": 10,
+  "n_long_unique": 30,
+  "n_shared_groups": 10,
+  "n_short_unique": 30,
+  "ollama_base_url": "http://localhost:11434",
+  "price_verified_on": "2026-12-09",
+  "question": "With an honest provider and exactly correct token counts, how far does a client ledger that prices all input at the uncached rate drift from the billed cost, does a pre-dispatch reservation priced at the uncached input rate still bound the billed cost, how often does a client-cancelled stream leave usage unknown and is it billed, and how often does a local OpenAI-compatible server silently truncate prompts?",
+  "rates_source": [
+    "https://developers.openai.com/api/docs/pricing.md",
+    "https://developers.openai.com/api/docs/guides/prompt-caching"
+  ],
+  "rates_usd_per_1m": {
+    "cache_write_30m": "0.125",
+    "cached_input": "0.01",
+    "input": "0.10",
+    "output": "0.50"
+  },
+  "reasoning_effort": "none",
+  "runner_sha256": "0a7f7547e8058b8bed4ab64f6e12d38a762ea8ded2f3f8ab8e43355587b5633e",
+  "seed": 171,
+  "shared_group_size": 4,
+  "short_output_limit": 16,
+  "short_tokens": 600,
+  "source_license": "FinQA annotations MIT (copyright 2021 Zhiyu Chen); underlying tables FinTabNet CDLA-Permissive",
+  "source_sha256": "831dbfb2e785dbc227f895ce3f24046433467aec67b09db2bd6ac7692a8a30dc",
+  "source_url": "https://raw.githubusercontent.com/czyssrs/FinQA/0f16e2867befa6840783e58be38c9efb9229d742/dataset/test.json",
+  "spend_authorization_ref": "docs/models/CF163_CLOUD_SPEND_CAP_2026-12-09.json",
+  "stream_output_limit": 400,
+  "stream_tokens": 3000,
+  "study_cap_usd": "0.25",
+  "study_id": "cf171-ledger-gap-r1",
+  "usage_fields_source": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create (usage.prompt_tokens_details.cached_tokens and cache_write_tokens), verified 2026-12-09"
+}
