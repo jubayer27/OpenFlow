@@ -150,9 +150,9 @@ function ModelCard({ model, onClick, isSelected }: { model: ModelNode; onClick: 
         </div>
         <div className="model-info">
           <strong>{model.alias}</strong>
-          <Badge tone="muted" className={tierColors[model.tier] || ""}>{model.tier}</Badge>
+          <Badge tone="muted">{model.tier}</Badge>
         </div>
-        <Badge tone={model.enabled ? "success" : "danger"} size="small">
+        <Badge tone={model.enabled ? "success" : "danger"}>
           {model.enabled ? "Active" : "Inactive"}
         </Badge>
       </div>
@@ -212,7 +212,7 @@ function ModelDetailPanel({ model, onClose }: { model: ModelNode | null; onClose
           <div className="detail-grid">
             <div className="detail-item">
               <span className="detail-label">Tier</span>
-              <Badge tone="muted" className={tierColors[model.tier] || ""}>{model.tier}</Badge>
+              <Badge tone="muted">{model.tier}</Badge>
             </div>
             <div className="detail-item">
               <span className="detail-label">Status</span>

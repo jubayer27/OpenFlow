@@ -18,7 +18,7 @@ test("dashboard proxy rejects foreign origins before forwarding requests", async
 test("format failure escalates and inspection shows saved accounting", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto("/playground");
+  await page.goto("/playground/advanced");
   await page.getByRole("button", { name: "Format & escalation" }).click();
   await page.getByRole("button", { name: "Execute request", exact: true }).click();
   await expect(page.getByText("format_valid_correctness_unmeasured", { exact: true }).first()).toBeVisible();
@@ -32,7 +32,8 @@ test("format failure escalates and inspection shows saved accounting", async ({ 
 });
 
 test("routing priority previews cost and unverified quality choices", async ({ page }) => {
-  await page.goto("/playground");
+  await page.goto("/playground/advanced");
+  await page.getByText("Advanced options", { exact: true }).click();
   await page.getByRole("combobox", { name: "Routing priority", exact: true }).selectOption("cost");
   await page.getByRole("button", { name: "Preview plan", exact: true }).click();
   await expect(page.locator(".plan-model")).toContainText("mock-small");
@@ -45,7 +46,8 @@ test("routing priority previews cost and unverified quality choices", async ({ p
 });
 
 test("an in-flight request can be cancelled with uncertain billing", async ({ page }) => {
-  await page.goto("/playground");
+  await page.goto("/playground/advanced");
+  await page.getByText("Advanced options", { exact: true }).click();
   await page.getByLabel("Fault injection").selectOption("delay");
   await page.getByRole("button", { name: "Execute request", exact: true }).click();
   await expect(page.getByText("dispatch started", { exact: true })).toBeVisible();
@@ -78,6 +80,7 @@ test("responsive console exposes mobile navigation without page overflow", async
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("navigation").getByText("Advanced", { exact: true }).click();
   await page.getByRole("navigation").getByRole("link", { name: "Models", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Model Catalog", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -86,6 +89,7 @@ test("responsive console exposes mobile navigation without page overflow", async
 
 test("provider setup stores a credential once and exposes live routing without calling it", async ({ page, request }) => {
   await page.goto("/providers");
+  await page.getByText("Manual setup", { exact: true }).click();
   await page.getByLabel("Connection name", { exact: true }).fill("UI offline test");
   await page.getByLabel("Provider API key", { exact: true }).fill("test-only-ui-secret");
   await page.getByLabel("Model alias", { exact: true }).fill("ui-example");
@@ -100,13 +104,15 @@ test("provider setup stores a credential once and exposes live routing without c
   await expect(page.getByLabel("Provider API key", { exact: true })).toHaveValue("");
   const saved = await request.get("/api/v1/providers");
   expect(await saved.text()).not.toContain("test-only-ui-secret");
-  await page.goto("/playground");
+  await page.goto("/playground/advanced");
   await page.getByRole("combobox", { name: "Execution mode", exact: true }).selectOption("live");
   await expect(page.getByRole("button", { name: "Execute request", exact: true })).toBeDisabled();
+  await expect(page.getByLabel("Maximum cost · USD")).toHaveValue("0");
+  await page.getByLabel("Maximum cost · USD").fill("0.01"); // Fake-price preview only, no dispatch.
   await page.getByRole("button", { name: "Preview plan", exact: true }).click();
   await expect(page.locator(".plan-model")).toContainText("ui-example");
   // Preview only: this fake credential must never be dispatched.
   await page.goto("/providers");
-  await page.getByRole("button", { name: "Disable provider", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Enable provider", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Turn off", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
 });

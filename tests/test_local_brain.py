@@ -23,12 +23,6 @@ from computeflow.local_brain import (
     verify_code_ast,
 )
 from computeflow.policies import ensure_defaults
-from computeflow.research.brain_dataset import (
-    convert_row_to_bard_sr_training_pair,
-    fit_brain_artifact_from_records,
-    load_records_from_local_file,
-    prepare_imported_dataset_for_training,
-)
 from computeflow.storage import Store
 
 
@@ -260,96 +254,12 @@ def test_controller_execute_bard_sr_multi_node_and_surgical_recovery(tmp_path: P
     assert res_repair.plans[1].reason.startswith("surgical_node_repair_")
 
 
-def test_opensource_dataset_importer_and_local_routing_brain_model(tmp_path: Path):
-    """Verify open-source schema import (RouterBench, TaskBench, instruction) and LocalRoutingBrainModel."""
-    import json
-
-    sample_opensource_rows = [
-        # RouterBench-style row with model scores & cost
-        {
-            "prompt": "Prove by induction that the sum of the first n odd integers is n^2.",
-            "eval_name": "math",
-            "difficulty": 0.72,
-            "gpt-4": 1.0,
-            "gpt-4|total_cost": 0.012,
-            "mistral-7b-chat": 0.0,
-            "mistral-7b-chat|total_cost": 0.0002,
-        },
-        {
-            "prompt": "Calculate the derivative of x^3 + 4x and verify at x=2.",
-            "eval_name": "math",
-            "difficulty": 0.70,
-            "gpt-4": 1.0,
-            "gpt-4|total_cost": 0.010,
-            "mistral-7b-chat": 0.0,
-            "mistral-7b-chat|total_cost": 0.0002,
-        },
-        {
-            "prompt": "Solve the linear congruence 7x = 1 (mod 30).",
-            "eval_name": "math",
-            "difficulty": 0.75,
-            "gpt-4": 1.0,
-            "gpt-4|total_cost": 0.011,
-            "mistral-7b-chat": 0.0,
-            "mistral-7b-chat|total_cost": 0.0002,
-        },
-        # TaskBench-style row with explicit sub-task DAG steps
-        {
-            "user_request": "Write a Python sorting helper and summarize its complexity.",
-            "task_steps": [
-                {"sub_prompt": "Write a Python merge_sort(arr) function.", "family": "coding"},
-                {"sub_prompt": "Summarize the time and space complexity in two sentences.", "family": "summarization"},
-            ],
-        },
-        # Held-out test row must be automatically filtered out when loading from JSON
-        {
-            "prompt": "Held-out test prompt that must not enter training.",
-            "split": "test",
-        },
-    ]
-
-    src_json = tmp_path / "imported_opensource.json"
-    src_json.write_text(json.dumps(sample_opensource_rows), encoding="utf-8")
-
-    loaded = load_records_from_local_file(src_json)
-    assert len(loaded) == 4  # 'test' split row excluded
-
-    artifact = fit_brain_artifact_from_records(loaded, source_datasets=["test_routerbench"])
-    assert "math:hard:large:1024" in artifact.cells
-    assert artifact.cells["math:hard:large:1024"].observations == 3
-    assert artifact.cells["math:hard:large:1024"].mean_quality_hat == 1.0
-
-    # Convert TaskBench row and verify multi-node DAG is preserved
-    pair = convert_row_to_bard_sr_training_pair(loaded[3], artifact=artifact)
-    assert pair is not None
-    sft_rec, dpo_rec = pair
-    chosen_payload = json.loads(sft_rec["messages"][-1]["content"])
-    assert chosen_payload["is_multi_node"] is True
-    assert len(chosen_payload["subtasks"]) == 2
-    assert dpo_rec["signed_gain_margin"] >= 0.10
-
-    # Prepare full training folder & save/load LocalRoutingBrainModel
-    out_data_dir = tmp_path / "prepared_data"
-    manifest = prepare_imported_dataset_for_training(loaded, ["local:imported_opensource.json"], out_data_dir)
-    assert manifest["sft_examples"] == 4
-    assert manifest["dpo_preference_pairs"] == 4
-
+def test_local_routing_brain_model_roundtrip_without_unverified_calibration(tmp_path: Path):
+    """An untrained model must not acquire empirical calibration from imported prose."""
+    brain = LocalRoutingBrainModel(quality_floor=0.60)
     model_dir = tmp_path / "saved_brain_model"
-    brain = LocalRoutingBrainModel(brain_artifact=artifact, quality_floor=0.60)
     brain.save_pretrained(str(model_dir))
-
-    reloaded_brain = LocalRoutingBrainModel.from_pretrained(str(model_dir), quality_floor=0.60)
-    assert reloaded_brain.brain_artifact is not None
-    assert reloaded_brain.brain_artifact.sha256 == artifact.sha256
-
-    pool = _mixed_free_paid_pool()
-    dag = reloaded_brain.route(
-        "Step 1: Summarize this note.\nStep 2: Prove by induction that sum of odd integers is n^2.",
-        ComputeBudget(max_cost_usd=Decimal("0.05"), max_total_tokens=4096, max_model_calls=3),
-        pool,
-    )
-    assert dag.is_multi_node is True
-    assert dag.quality_floor_satisfied is True
-    first_plan = dag.assignments["subtask_1"].primary_plan
-    assert f"calibrated_{artifact.sha256[:12]}" in first_plan.selection_basis
-
+    loaded = LocalRoutingBrainModel.from_pretrained(str(model_dir))
+    assert loaded.brain_artifact is None
+    assert not (model_dir / "brain_artifact.json").exists()
+    assert loaded.quality_floor == 0.60

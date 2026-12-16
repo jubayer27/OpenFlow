@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ComputeFlow · Research Console",
-  description: "Inspect and compare budget-constrained inference decisions.",
+  title: "OpenFlow · Your AI Workspace",
+  description: "Work with your models, set limits, and review your results.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -182,20 +182,36 @@ def decompose_prompt_to_subtasks(
     """
     source: Literal["local_slm", "rule_fallback"] = "rule_fallback"
     raw_clauses: list[str] = []
+    slm_dependencies: list[list[str]] | None = None
 
     if local_slm_fn is not None:
         try:
             slm_nodes = local_slm_fn(prompt)
             if isinstance(slm_nodes, list) and 1 <= len(slm_nodes) <= max_subtasks:
-                raw_clauses = [
-                    str(item.get("sub_prompt", "")).strip()
-                    for item in slm_nodes
-                    if str(item.get("sub_prompt", "")).strip()
-                ]
+                if any(not isinstance(item, dict)
+                       or not isinstance(item.get("sub_prompt"), str)
+                       or not item["sub_prompt"].strip() for item in slm_nodes):
+                    raise ValueError("Every subtask needs a nonempty prompt")
+                raw_clauses = [item["sub_prompt"].strip() for item in slm_nodes]
+                if any("depends_on" in item for item in slm_nodes):
+                    mapping: dict[str, str] = {}
+                    slm_dependencies = []
+                    for index, item in enumerate(slm_nodes, start=1):
+                        original_id = item.get("node_id", f"subtask_{index}")
+                        dependencies = item.get("depends_on")
+                        if (not isinstance(original_id, str) or not original_id
+                                or original_id in mapping or not isinstance(dependencies, list)
+                                or any(not isinstance(dep, str) or dep not in mapping
+                                       for dep in dependencies)
+                                or len(set(dependencies)) != len(dependencies)):
+                            raise ValueError("Invalid or non-topological subtask graph")
+                        slm_dependencies.append([mapping[dep] for dep in dependencies])
+                        mapping[original_id] = f"subtask_{index}"
                 if raw_clauses:
                     source = "local_slm"
         except Exception:  # noqa: BLE001 - safely fall back to deterministic splitter
             raw_clauses = []
+            slm_dependencies = None
 
     if not raw_clauses:
         parts = [p.strip(" \t\n,.") for p in _COMPOUND_SPLIT_RE.split(prompt) if p.strip(" \t\n,.")]
@@ -237,7 +253,8 @@ def decompose_prompt_to_subtasks(
                 node_id=node_id,
                 title=f"Step {idx + 1}: {family}",
                 sub_prompt=clause,
-                depends_on=[f"subtask_{idx}"] if idx > 0 else [],
+                depends_on=(slm_dependencies[idx] if slm_dependencies is not None
+                            else ([f"subtask_{idx}"] if idx > 0 else [])),
                 family=family,
                 difficulty=analysis.difficulty,
                 uncertainty=analysis.uncertainty,
@@ -842,6 +859,28 @@ def load_brain_artifact(path: str) -> LocalBrainArtifact:
     return LocalBrainArtifact.model_validate(raw)
 
 
+def _parse_slm_subtasks(text: str) -> list[dict]:
+    """Parse a whole JSON object/array, including a fenced JSON response."""
+    import json
+
+    text = text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) < 3 or lines[-1].strip() != "```":
+            raise ValueError("Invalid fenced JSON")
+        text = "\n".join(lines[1:-1])
+    parsed = json.loads(text)
+    if isinstance(parsed, list):
+        nodes = parsed
+    elif isinstance(parsed, dict):
+        nodes = parsed.get("subtasks")
+    else:
+        raise TypeError("Expected a JSON object or array")
+    if not isinstance(nodes, list) or not all(isinstance(node, dict) for node in nodes):
+        raise ValueError("Expected a JSON subtask list")
+    return nodes
+
+
 def make_ollama_slm_decomposer(
     model_name: str = "computeflow-brain:latest",
     endpoint: str = "http://localhost:11434/api/generate",
@@ -874,10 +913,7 @@ def make_ollama_slm_decomposer(
         )
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        parsed = json.loads(body.get("response", "{}"))
-        if isinstance(parsed, list):
-            return parsed
-        return list(parsed.get("subtasks") or [])
+        return _parse_slm_subtasks(body.get("response", "{}"))
 
     return _call_local_slm
 
@@ -886,6 +922,10 @@ def make_hf_slm_decomposer(
     base_model_or_path: str,
     adapter_path: str | None = None,
     max_new_tokens: int = 512,
+    *,
+    revision: str | None = None,
+    system_prompt: str = DEFAULT_BRAIN_SYSTEM_PROMPT,
+    json_request: bool = False,
 ) -> Callable[[str], list[dict]]:
     """Create a local HuggingFace Transformers (+ optional LoRA PEFT adapter) decomposer."""
     import json
@@ -899,12 +939,13 @@ def make_hf_slm_decomposer(
         else ("mps" if torch.backends.mps.is_available() else "cpu")
     )
     tokenizer = AutoTokenizer.from_pretrained(
-        adapter_path or base_model_or_path, trust_remote_code=True
+        adapter_path or base_model_or_path,
+        revision=None if adapter_path else revision, trust_remote_code=False
     )
     model = AutoModelForCausalLM.from_pretrained(
         base_model_or_path,
         torch_dtype=torch.float16 if device in ("cuda", "mps") else torch.float32,
-        trust_remote_code=True,
+        revision=revision, trust_remote_code=False,
     )
     if adapter_path is not None:
         from peft import PeftModel
@@ -915,15 +956,16 @@ def make_hf_slm_decomposer(
 
     def _call_hf_slm(prompt: str) -> list[dict]:
         messages = [
-            {"role": "system", "content": DEFAULT_BRAIN_SYSTEM_PROMPT},
-            {"role": "user", "content": f"Prompt: {prompt}"},
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": (json.dumps({"request": prompt}, sort_keys=True,
+                separators=(",", ":"), ensure_ascii=False) if json_request else f"Prompt: {prompt}")},
         ]
         if hasattr(tokenizer, "apply_chat_template"):
             text = tokenizer.apply_chat_template(
                 messages, tokenize=False, add_generation_prompt=True
             )
         else:
-            text = f"{DEFAULT_BRAIN_SYSTEM_PROMPT}\n\nPrompt: {prompt}\nOutput JSON:"
+            text = f"{system_prompt}\n\n{messages[-1]['content']}\nOutput JSON:"
         inputs = tokenizer(text, return_tensors="pt").to(device)
         with torch.no_grad():
             out_ids = model.generate(
@@ -935,14 +977,7 @@ def make_hf_slm_decomposer(
         gen_text = tokenizer.decode(
             out_ids[0][inputs["input_ids"].shape[1] :], skip_special_tokens=True
         ).strip()
-        start = gen_text.find("{")
-        end = gen_text.rfind("}")
-        if start != -1 and end > start:
-            gen_text = gen_text[start : end + 1]
-        parsed = json.loads(gen_text)
-        if isinstance(parsed, list):
-            return parsed
-        return list(parsed.get("subtasks") or [])
+        return _parse_slm_subtasks(gen_text)
 
     return _call_hf_slm
 
@@ -987,7 +1022,27 @@ class LocalRoutingBrainModel:
         from pathlib import Path
 
         root = Path(model_dir)
+        training_file = root / "training_receipt.json"
+        trained_source = None
+        trained_adapter = None
+        if training_file.exists():
+            from computeflow.research.brain_dataset import verify_training_receipt
+
+            receipt = verify_training_receipt(root)
+            if receipt["objective"] != "decomposition":
+                raise ValueError("A routing selector adapter cannot be used as a DAG decomposer")
+            if use_ollama:
+                raise ValueError("Trained adapter has no verified Ollama conversion; use HF loading")
+            trained_source = receipt["model_source"]
+            if base_model is not None and base_model != trained_source["model_id"]:
+                raise ValueError("Base model does not match the trained adapter source")
+            base_model = trained_source["model_id"]
+            trained_adapter = root / receipt["adapter_dir"]
+        elif any((root / name).exists() for name in ("sft_lora_adapter", "dpo_lora_adapter")):
+            raise ValueError("Legacy adapter lacks a completed, hash-verified training receipt")
         artifact_file = root / "brain_artifact.json"
+        if trained_source is not None and artifact_file.exists():
+            raise ValueError("Training adapter does not authenticate a separate runtime quality artifact")
         artifact = load_brain_artifact(str(artifact_file)) if artifact_file.exists() else None
 
         slm_fn: Callable[[str], list[dict]] | None = None
@@ -997,7 +1052,15 @@ class LocalRoutingBrainModel:
             dpo_dir = root / "dpo_lora_adapter"
             sft_dir = root / "sft_lora_adapter"
             adapter = str(dpo_dir) if dpo_dir.exists() else (str(sft_dir) if sft_dir.exists() else None)
-            slm_fn = make_hf_slm_decomposer(base_model, adapter_path=adapter)
+            if trained_source is not None:
+                from computeflow.research.brain_dataset import DECOMPOSITION_SYSTEM_PROMPT
+
+                slm_fn = make_hf_slm_decomposer(
+                    base_model, adapter_path=str(trained_adapter),
+                    revision=trained_source["revision"],
+                    system_prompt=DECOMPOSITION_SYSTEM_PROMPT, json_request=True)
+            else:
+                slm_fn = make_hf_slm_decomposer(base_model, adapter_path=adapter)
 
         return cls(
             brain_artifact=artifact,

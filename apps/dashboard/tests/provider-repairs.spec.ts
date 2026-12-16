@@ -1,0 +1,32 @@
+import {expect,test} from '@playwright/test';
+
+test('adding an NVIDIA model persists and duplicate aliases report configuration errors',async({page,request})=>{
+ const create=await request.post('/api/v1/providers',{data:{name:'NVIDIA model repair fixture',kind:'nvidia',api_key:'fixture-only-no-provider-traffic',models:[{alias:'current',provider_model_id:'nvidia/current',tier:'small',context_limit:8192,output_limit:1024,input_micro_usd_per_1k:0,output_micro_usd_per_1k:0,price_source:'https://example.invalid/fixture',price_checked_on:new Date().toISOString().slice(0,10),token_parameter:'max_tokens'}]}});
+ expect(create.status()).toBe(201);const saved=await create.json();
+ await page.route(`**/api/v1/providers/${saved.id}/check`,r=>r.fulfill({json:{health:'metadata_accessible',model_ids:['nvidia/current','nvidia/new-model']}}));
+ await page.goto('/providers');
+ let card=page.locator('section.card').filter({has:page.getByRole('heading',{name:'NVIDIA model repair fixture',exact:true})});
+ await card.getByRole('button',{name:'Add model',exact:true}).click();
+ await card.getByRole('button',{name:'Find available model IDs'}).click();
+ await card.getByRole('combobox',{name:'Available model ID',exact:true}).selectOption('nvidia/new-model');
+ await card.getByLabel('Context limit',{exact:true}).fill('8192');
+ await card.getByLabel('Output limit',{exact:true}).fill('1024');
+ await card.getByLabel('Input USD per million tokens',{exact:true}).fill('0');
+ await card.getByLabel('Output USD per million tokens',{exact:true}).fill('0');
+ await card.getByRole('button',{name:'Save model to provider'}).click();
+ await expect(card.getByText('nvidia/new-model',{exact:true})).toBeVisible();
+ await page.reload();
+ card=page.locator('section.card').filter({has:page.getByRole('heading',{name:'NVIDIA model repair fixture',exact:true})});
+ await expect(card.getByText('nvidia/new-model',{exact:true})).toBeVisible();
+ await card.getByRole('button',{name:'Add model',exact:true}).click();
+ await card.getByRole('textbox',{name:'Model alias',exact:true}).fill('nvidia-new-model');
+ await card.getByRole('textbox',{name:'Provider model ID',exact:true}).fill('nvidia/another');
+ await card.getByLabel('Context limit',{exact:true}).fill('8192');
+ await card.getByLabel('Output limit',{exact:true}).fill('1024');
+ await card.getByLabel('Input USD per million tokens',{exact:true}).fill('0');
+ await card.getByLabel('Output USD per million tokens',{exact:true}).fill('0');
+ await card.getByRole('button',{name:'Save model to provider'}).click();
+ await expect(card.getByRole('alert')).toContainText('already exists');
+ await expect(card.getByRole('alert')).not.toContainText('vault');
+ expect(await page.content()).not.toContain('fixture-only-no-provider-traffic');
+});

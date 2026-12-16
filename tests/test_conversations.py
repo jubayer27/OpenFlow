@@ -30,7 +30,7 @@ def test_native_context_retry_history_and_delete(client):
     second = send(client, cid, 1, 'turn-two', 'Remember my message')
     assert second.status_code == 200
     turns = second.json()['turns']
-    assert [m['role'] for m in turns[-1]['body']['messages']] == ['user', 'assistant', 'user']
+    assert [m['role'] for m in turns[-1]['body']['messages']] == ['system', 'user', 'assistant', 'user']
     with Session(get_store().engine) as session:
         configs = list(session.scalars(select(ConfigRow)))
         assert all('messages' not in json.loads(c.config_json) for c in configs)
@@ -85,9 +85,10 @@ def test_context_trims_complete_pairs_and_rejects_oversize(client):
         response = send(client, cid, i, f'turn-id-{i}', 'Hello')
         assert response.status_code == 200
     turn = response.json()['turns'][-1]
-    assert len(turn['body']['messages']) <= 25
+    assert len(turn['body']['messages']) <= 26
     assert turn['omitted_turns'] > 0
-    roles = [m['role'] for m in turn['body']['messages']]
+    assert turn['body']['messages'][0]['role'] == 'system'
+    roles = [m['role'] for m in turn['body']['messages'][1:]]
     assert roles == ['user', 'assistant'] * (len(roles)//2) + ['user']
     assert send(client, cid, 14, 'too-long', '你'*16000).status_code == 422
 

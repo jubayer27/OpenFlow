@@ -15,6 +15,11 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from computeflow.contracts import ComputeBudget, ModelDescriptor, Plan, PolicyConfig, TaskProfile
+from computeflow.learned_controller import (
+    CandidateContinuationAction,
+    ContinuationController,
+    ContinuationState,
+)
 from computeflow.planner import estimate_tokens, plan
 from computeflow.tools import synthesize_and_normalize
 from computeflow.verifiers import (
@@ -96,12 +101,74 @@ def decide_micro_route(
     previous_answer: str | None = None,
     routing_priority: str = "balanced",
     latency_estimates_ms: dict[str, dict[str, float | int]] | None = None,
+    learned_controller: ContinuationController | None = None,
+    initial_selector_prob: float = 0.5,
+    escalation_selector_prob: float = 0.5,
 ) -> MicroRouteDecision:
     """Decide whether to stop, expand token cap, or hand off to a stronger model."""
     state = verification.state
+    # Paper v1.1 Section III.D: fast-pool confidence upgrade transition.
+    # When a small-tier output passes structural verification but the calibrated
+    # escalation confidence margin exceeds 0.05, re-classify to low_confidence_small
+    # so the learned dual-head continuation controller can evaluate an upgrade.
+    effective_state: str = state
+    if (
+        learned_controller is not None
+        and state == "step_verified"
+        and previous_plan.tier == "small"
+        and (escalation_selector_prob - initial_selector_prob) >= 0.05
+    ):
+        effective_state = "low_confidence_small"
     signed_gain = DEFAULT_STATE_SIGNED_GAIN.get(state, 0.0)
+    if learned_controller is not None and effective_state != "step_verified":
+        rem_micro_usd = (
+            int(budget.max_cost_usd * 1_000_000)
+            if budget.max_cost_usd is not None
+            else 1_000_000
+        )
+        ctrl_state = ContinuationState(
+            verifier_state=effective_state,
+            task_family=task_profile.family,
+            step_count=verification.step_count,
+            has_delimiter=verification.has_delimiter,
+            equation_mismatch_count=verification.equation_mismatch_count,
+            remaining_tokens=budget.max_total_tokens or 4096,
+            remaining_micro_usd=rem_micro_usd,
+            remaining_calls=budget.max_model_calls,
+            initial_tier=previous_plan.tier,
+            prompt_length_chars=len(original_prompt) if original_prompt else 0,
+            initial_selector_prob=initial_selector_prob,
+            escalation_selector_prob=escalation_selector_prob,
+        )
+        candidates = [
+            CandidateContinuationAction(action="stop"),
+            CandidateContinuationAction(
+                action="expand_cap",
+                target_tier=previous_plan.tier,
+                target_max_tokens=max(2048, previous_plan.max_output_tokens * 2),
+                estimated_tokens=max(2048, previous_plan.max_output_tokens * 2),
+                estimated_micro_usd=previous_plan.reserved_micro_usd,
+            ),
+            CandidateContinuationAction(
+                action="handoff_worker",
+                target_tier="large",
+                target_max_tokens=2048,
+                estimated_tokens=2048,
+                estimated_micro_usd=max(previous_plan.reserved_micro_usd, 1000),
+            ),
+        ]
+        learned_est = learned_controller.recommend(ctrl_state, candidates)
+        signed_gain = learned_est.expected_signed_gain
+        if learned_est.action == "stop":
+            return MicroRouteDecision(
+                action="stop",
+                state=state,
+                estimated_signed_gain=signed_gain,
+                next_plan=None,
+                reason=f"learned_controller_stop:{learned_est.controller_id}",
+            )
 
-    if state == "step_verified" or signed_gain <= policy.minimum_quality_gain:
+    if effective_state == "step_verified" or signed_gain <= policy.minimum_quality_gain:
         return MicroRouteDecision(
             action="stop",
             state=state,
@@ -145,10 +212,13 @@ def decide_micro_route(
             target_allowance = min(current_model.output_limit, target_allowance)
         desired_tier = current_tier
         # If the small/medium model already exhausted a high cap, upgrade tier too
-        if target_allowance <= previous_plan.max_output_tokens and policy.escalation_enabled:
-            if current_tier != "large":
-                desired_tier = tiers[tiers.index(current_tier) + 1]
-                target_allowance = policy.escalation_output_allowance or 2048
+        if (
+            target_allowance <= previous_plan.max_output_tokens
+            and policy.escalation_enabled
+            and current_tier != "large"
+        ):
+            desired_tier = tiers[tiers.index(current_tier) + 1]
+            target_allowance = policy.escalation_output_allowance or 2048
 
         candidate = plan(
             step_profile,
@@ -196,6 +266,18 @@ def decide_micro_route(
         routing_priority=routing_priority,
         latency_estimates_ms=latency_estimates_ms,
     )
+    if candidate is None and policy.escalation_enabled and desired_tier == "medium":
+        candidate = plan(
+            step_profile,
+            budget,
+            models,
+            policy,
+            desired_tier="large",
+            output_allowance=target_allowance,
+            revision=previous_plan.revision + 1,
+            routing_priority=routing_priority,
+            latency_estimates_ms=latency_estimates_ms,
+        )
     if candidate is not None and (
         candidate.model_id != previous_plan.model_id
         or candidate.max_output_tokens != previous_plan.max_output_tokens

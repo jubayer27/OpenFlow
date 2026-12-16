@@ -105,8 +105,10 @@ def test_chat_completion_rejects_unsupported_or_uncapped_live_requests(tmp_path,
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         body = {"messages": [{"role": "user", "content": "Hello"}]}
         stream = client.post("/v1/chat/completions", json={**body, "stream": True})
-        assert stream.status_code == 422
-        assert "Streaming" in stream.json()["detail"]
+        assert stream.status_code == 200
+        assert stream.headers["content-type"].startswith("text/event-stream")
+        assert "data: [DONE]" in stream.text
+        assert '"chat.completion.chunk"' in stream.text
         live = client.post(
             "/v1/chat/completions",
             json={**body, "computeflow": {"mode": "live"}},
@@ -118,7 +120,7 @@ def test_chat_completion_rejects_unsupported_or_uncapped_live_requests(tmp_path,
             json={**body, "tools": [{"type": "function"}]},
         )
         assert unsupported.status_code == 422
-        assert client.get("/v1/requests").json()["requests"] == []
+        assert len(client.get("/v1/requests").json()["requests"]) == 1
     get_experiments.cache_clear()
     get_service.cache_clear()
     get_store.cache_clear()

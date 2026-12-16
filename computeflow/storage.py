@@ -5,7 +5,7 @@ import os
 from datetime import UTC, datetime
 from threading import RLock
 
-from sqlalchemy import ForeignKey, Integer, String, Text, create_engine, select
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, create_engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
@@ -106,26 +106,72 @@ class LedgerRow(Base):
     consumed_micro_usd: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     model_calls: Mapped[int] = mapped_column(Integer, default=0)
     verification_calls: Mapped[int] = mapped_column(Integer, default=0)
+    tool_calls: Mapped[int] = mapped_column(Integer, default=0)
+    held_latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     usage_status: Mapped[str] = mapped_column(String(40), default="known")
     violations_json: Mapped[str] = mapped_column(Text, default="[]")
 
 
 class ReservationRow(Base):
     __tablename__ = "budget_reservations"
+    __table_args__ = (Index("ix_budget_reservations_request_state", "request_id", "state"),)
     action_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     request_id: Mapped[str] = mapped_column(ForeignKey("budget_ledgers.request_id"))
     plan_json: Mapped[str] = mapped_column(Text)
     state: Mapped[str] = mapped_column(String(20), default="reserved")
+    settled_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    settled_micro_usd: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    reserved_latency_ms: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class Store:
     def __init__(self, database_url: str | None = None):
         url = database_url or os.getenv("COMPUTEFLOW_DATABASE_URL", "sqlite:///./computeflow.db")
         self.engine = create_engine(
-            url, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {}
+            url,
+            connect_args={"check_same_thread": False, "timeout": 15.0}
+            if url.startswith("sqlite")
+            else {},
         )
         self._lock = RLock()
         Base.metadata.create_all(self.engine)  # Replace with Alembic migrations at CF-006.
+        if url.startswith("sqlite"):
+            with self.engine.begin() as conn:
+                if ":memory:" not in url:
+                    conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+                conn.exec_driver_sql("PRAGMA busy_timeout=5000")
+                cols = {
+                    row[1]
+                    for row in conn.exec_driver_sql("PRAGMA table_info(budget_ledgers)").all()
+                }
+                if "tool_calls" not in cols:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE budget_ledgers ADD COLUMN tool_calls INTEGER DEFAULT 0"
+                    )
+                if "held_latency_ms" not in cols:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE budget_ledgers ADD COLUMN held_latency_ms INTEGER DEFAULT 0"
+                    )
+                res_cols = {
+                    row[1]
+                    for row in conn.exec_driver_sql("PRAGMA table_info(budget_reservations)").all()
+                }
+                if "settled_tokens" not in res_cols:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE budget_reservations ADD COLUMN settled_tokens INTEGER"
+                    )
+                if "settled_micro_usd" not in res_cols:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE budget_reservations ADD COLUMN settled_micro_usd INTEGER"
+                    )
+                if "reserved_latency_ms" not in res_cols:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE budget_reservations ADD COLUMN reserved_latency_ms INTEGER DEFAULT 0"
+                    )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_budget_reservations_request_state "
+                    "ON budget_reservations (request_id, state)"
+                )
 
     def create(self, request_id: str, prompt_hash: str, config: dict | None = None) -> None:
         with Session(self.engine) as session:
@@ -185,7 +231,11 @@ class Store:
             session.commit()
 
     def event(self, request_id: str, event_type: str, payload: dict) -> None:
-        with self._lock, Session(self.engine) as session:
+        with self._lock, Session(self.engine) as session, session.begin():
+            # Row-lock parent request so concurrent PostgreSQL workers serialize sequence numbers.
+            session.scalars(
+                select(RequestRow).where(RequestRow.id == request_id).with_for_update()
+            ).first()
             latest = session.scalars(
                 select(EventRow.sequence)
                 .where(EventRow.request_id == request_id)
@@ -201,7 +251,6 @@ class Store:
                     created_at=datetime.now(UTC).isoformat(),
                 )
             )
-            session.commit()
 
     def finish(self, request_id: str, status: str, result_json: str) -> None:
         with Session(self.engine) as session:
@@ -213,14 +262,16 @@ class Store:
     def get(self, request_id: str) -> dict | None:
         with Session(self.engine) as session:
             row = session.get(RequestRow, request_id)
-            if row is None:
-                return None
-            return {
-                "request_id": row.id,
-                "status": row.status,
-                "result": json.loads(row.result_json) if row.result_json else None,
-                "created_at": row.created_at,
-            }
+            return self._request_record(row) if row else None
+
+    @staticmethod
+    def _request_record(row: RequestRow) -> dict:
+        return {
+            "request_id": row.id,
+            "status": row.status,
+            "result": json.loads(row.result_json) if row.result_json else None,
+            "created_at": row.created_at,
+        }
 
     def set_status(self, request_id: str, status: str) -> None:
         with Session(self.engine) as session:
@@ -232,11 +283,10 @@ class Store:
 
     def list_requests(self, limit: int = 100, status: str | None = None) -> list[dict]:
         with Session(self.engine) as session:
-            query = select(RequestRow.id).order_by(RequestRow.created_at.desc()).limit(limit)
+            query = select(RequestRow).order_by(RequestRow.created_at.desc()).limit(limit)
             if status:
                 query = query.where(RequestRow.status == status)
-            ids = list(session.scalars(query))
-        return [self.get(request_id) for request_id in ids]
+            return [self._request_record(row) for row in session.scalars(query)]
 
     def add_policy(self, policy_id: str, config: dict, checksum: str) -> dict:
         with Session(self.engine) as session:
