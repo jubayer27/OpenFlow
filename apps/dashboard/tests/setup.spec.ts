@@ -81,3 +81,16 @@ test("the dashboard saves a monthly limit through the real API", async ({ page, 
   await expect(page.getByText("Limit saved.")).toBeVisible();
   expect((await (await request.get("/api/v1/allowance")).json()).month.cap_micro_usd).toBe(4_000_000);
 });
+
+test("a slow load does not erase a limit being typed", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/v1/allowance", async route => { await held; await route.fulfill({ json: { month: null } }); });
+  await page.goto("/settings");
+  await page.getByLabel("Limit in USD").fill("4");
+  const loaded = page.waitForResponse("**/api/v1/allowance");
+  release();
+  await loaded;
+  await page.waitForTimeout(200);
+  await expect(page.getByLabel("Limit in USD")).toHaveValue("4");
+});

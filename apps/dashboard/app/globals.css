@@ -555,7 +555,7 @@
 .setup-choice-head {display:flex;align-items:center;gap:9px}
 .setup-choice-head svg {color:var(--primary)}
 .setup-choice-head .badge {margin-left:auto}
-.setup .setup-models .task-check,.connection-setup .task-check {display:flex;align-items:center;gap:10px}
+.setup .setup-models .task-check,.connection-setup .task-check {display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px}
 .setup-models input {margin:0}
 .setup-models span {margin:0}
 .setup-models {display:grid;gap:8px;max-height:220px;overflow:auto;overflow-wrap:anywhere}
@@ -594,3 +594,4 @@
   .setup-status>:last-child {margin-left:0}
   .setup-actions .button {flex:1 1 auto;justify-content:center}
 }
+.page-providers .button-row {flex-wrap:wrap}

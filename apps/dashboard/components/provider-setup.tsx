@@ -122,7 +122,7 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
   }
 
   return <div className="setup-stack">
-    <div className="provider-cards" role="group" aria-label="Cloud provider">{CLOUD.map(p =>
+    <div className="cloud-cards" role="group" aria-label="Cloud provider">{CLOUD.map(p =>
       <button type="button" key={p.kind} className="cloud-card" aria-pressed={kind === p.kind} disabled={busy} onClick={() => choose(p.kind)}>
         <Cloud size={17} aria-hidden="true" />{p.name}</button>)}</div>
     {provider && <form className="setup-choice" onSubmit={e => { e.preventDefault(); void (models ? save() : findModels()); }}>

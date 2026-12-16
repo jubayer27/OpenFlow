@@ -58,7 +58,7 @@ export function LimitSettings() {
   const [limit, setLimit] = useState("");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  useEffect(() => { api<Snapshot>("/v1/allowance").then(data => setLimit(data.month ? String(data.month.cap_micro_usd / 1e6) : "")).catch(e => setError(e.message)); }, []);
+  useEffect(() => { api<Snapshot>("/v1/allowance").then(data => setLimit(typed => typed || (data.month ? String(data.month.cap_micro_usd / 1e6) : ""))).catch(e => setError(e.message)); }, []);
   return <form onSubmit={async e => { e.preventDefault(); setStatus(""); setError("");
     try { await api("/v1/allowance", { monthly_cap_usd: limit }, "PUT"); setStatus("Limit saved."); } catch (e) { setError((e as Error).message); } }}>
     <p className="small-copy">Applies to paid Chat messages. Tasks and workflows have their own limit for each run.</p>
