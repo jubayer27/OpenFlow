@@ -218,9 +218,9 @@ def synthesize_and_normalize(
     prompt_lower = prompt.lower()
     if (
         ("percent" in prompt_lower or "%" in prompt_lower)
-        and Decimal("0") < abs(val) < Decimal("1")
+        and Decimal(0) < abs(val) < Decimal(1)
     ):
-        pct = val * Decimal("100")
+        pct = val * Decimal(100)
         pct_int = f"{pct:.0f}%"
         pct_exact = f"{pct.normalize()}%"
         if pct_int in stripped or pct_exact in stripped:

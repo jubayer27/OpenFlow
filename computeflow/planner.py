@@ -1,13 +1,32 @@
 """Deterministic initial profiling and admission-aware model choice."""
 
+import json
 from math import ceil
+from typing import Any
 
-from computeflow.contracts import ComputeBudget, ModelDescriptor, Plan, PolicyConfig, TaskProfile
+from computeflow.contracts import (
+    ComputeBudget,
+    ModelDescriptor,
+    Plan,
+    PolicyConfig,
+    TaskProfile,
+    Usage,
+)
 
 
 def estimate_tokens(text: str) -> int:
     # Conservative local heuristic for the mock adapter; real adapters need provider tokenizers.
     return max(1, ceil(len(text.encode("utf-8")) / 3))
+
+
+def estimate_tool_schema_tokens(tools: list[Any] | None, *, synthetic: bool = False) -> int:
+    """Estimate conservative input tokens consumed by serialized tool schemas."""
+    if not tools:
+        return 0
+    payload = [t.model_dump() if hasattr(t, "model_dump") else t for t in tools]
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    base = estimate_tokens(serialized)
+    return base if synthetic else 3 * base
 
 
 def profile(prompt: str) -> TaskProfile:
@@ -26,10 +45,72 @@ def profile(prompt: str) -> TaskProfile:
     )
 
 
+def max_input_rate(model: ModelDescriptor) -> int:
+    """Highest micro-USD per 1k a single input token can be billed at (CF-168 / CF-174)."""
+    return max(
+        model.input_micro_usd_per_1k,
+        model.cache_write_micro_usd_per_1k or 0,
+        model.extended_cache_write_micro_usd_per_1k or 0,
+        model.cached_input_micro_usd_per_1k or 0,
+    )
+
+
 def estimate_cost(model: ModelDescriptor, input_tokens: int, output_tokens: int) -> int:
-    return (input_tokens * model.input_micro_usd_per_1k + 999) // 1000 + (
+    """Upper-bound cost used for reservations and for settlement without class detail.
+
+    Input is priced at the highest billing class the model declares, so a reservation
+    bounds every split of the input across uncached, cached-read and cache-write classes.
+    For models without cache classes this is the plain input rate (unchanged behaviour).
+    """
+    return (input_tokens * max_input_rate(model) + 999) // 1000 + (
         output_tokens * model.output_micro_usd_per_1k + 999
     ) // 1000
+
+
+def billed_cost(model: ModelDescriptor, usage: Usage) -> int | None:
+    """Class-aware cost when the provider reported billing classes, else None (CF-168 / CF-174)."""
+    if (
+        usage.cached_input_tokens is None
+        and usage.cache_write_tokens is None
+        and usage.extended_cache_write_tokens is None
+    ):
+        return None
+    cached = usage.cached_input_tokens or 0
+    write = usage.cache_write_tokens or 0
+    ext_write = usage.extended_cache_write_tokens or 0
+    uncached = usage.input_tokens - cached - write - ext_write
+    cached_rate = (
+        model.cached_input_micro_usd_per_1k
+        if model.cached_input_micro_usd_per_1k is not None
+        else model.input_micro_usd_per_1k
+    )
+    write_rate = (
+        model.cache_write_micro_usd_per_1k
+        if model.cache_write_micro_usd_per_1k is not None
+        else model.input_micro_usd_per_1k
+    )
+    ext_write_rate = (
+        model.extended_cache_write_micro_usd_per_1k
+        if model.extended_cache_write_micro_usd_per_1k is not None
+        else write_rate
+    )
+    input_nano = (
+        uncached * model.input_micro_usd_per_1k
+        + cached * cached_rate
+        + write * write_rate
+        + ext_write * ext_write_rate
+    )
+    return (input_nano + 999) // 1000 + (
+        usage.output_tokens * model.output_micro_usd_per_1k + 999
+    ) // 1000
+
+
+def with_billed_cost(model: ModelDescriptor, usage: Usage | None) -> Usage | None:
+    """Attach the class-aware cost as the settlement cost when none was reported."""
+    if usage is None or not usage.known or usage.reported_cost_micro_usd is not None:
+        return usage
+    cost = billed_cost(model, usage)
+    return usage if cost is None else usage.model_copy(update={"reported_cost_micro_usd": cost})
 
 
 def reservation_input_tokens(profile_: TaskProfile, model: ModelDescriptor) -> int:
@@ -56,6 +137,11 @@ def plan(
     revision: int = 1,
     routing_priority: str = "balanced",
     latency_estimates_ms: dict[str, dict[str, float | int]] | None = None,
+    *,
+    requires_tools: bool = False,
+    requires_vision: bool = False,
+    image_count: int = 0,
+    tools: list[Any] | None = None,
 ) -> Plan | None:
     if routing_priority not in {"balanced", "cost", "speed", "quality"}:
         raise ValueError("Unsupported routing priority")
@@ -117,14 +203,34 @@ def plan(
             model.id,
         )
 
-    # Rank the same bounded actions that can actually be reserved. Ranking an
-    # unclipped output request can invert cost order near token/context limits.
+    # Rank the same bounded actions that can actually be reserved across all 6
+    # budget dimensions (tokens, USD, calls, latency, tool calls, capabilities).
+    # Ranking an unclipped output request can invert cost order near limits.
     candidates = []
     rejected = []
+    image_token_reserve = max(0, image_count) * 512
     for model in sorted((m for m in models if m.enabled), key=lambda m: m.id):
         if (fixed or desired_tier is not None) and model.tier != desired:
             continue
-        input_tokens = reservation_input_tokens(profile_, model)
+        if requires_tools and not model.supports_tools:
+            rejected.append({"model_id": model.id, "reason": "tools_unsupported"})
+            continue
+        if requires_vision and not model.supports_vision:
+            rejected.append({"model_id": model.id, "reason": "vision_unsupported"})
+            continue
+        if requires_tools and budget.max_tool_calls < 1:
+            rejected.append({"model_id": model.id, "reason": "tool_cap"})
+            continue
+        obs_lat = latency_estimates_ms.get(model.id)
+        if (
+            budget.max_latency_ms is not None
+            and obs_lat is not None
+            and float(obs_lat["median_ms"]) > budget.max_latency_ms
+        ):
+            rejected.append({"model_id": model.id, "reason": "latency_cap"})
+            continue
+        tool_tokens = estimate_tool_schema_tokens(tools, synthetic=model.synthetic)
+        input_tokens = reservation_input_tokens(profile_, model) + image_token_reserve + tool_tokens
         if input_tokens >= model.context_limit:
             rejected.append({"model_id": model.id, "reason": "context_limit"})
             continue

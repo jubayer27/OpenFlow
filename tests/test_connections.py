@@ -485,3 +485,49 @@ def test_native_roles_reach_wire_after_reservation(isolated, monkeypatch):
         assert result['computeflow']['status'] == 'completed'
         trace = client.get(result['computeflow']['trace_url']).text
         assert 'Keep role boundaries intact' not in trace
+
+
+def test_provider_preview_lists_models_without_saving_the_key(isolated, monkeypatch):
+    def handler(request):
+        assert request.method == "GET" and request.url.host == "openrouter.ai"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "vendor/priced",
+                        "context_length": 131072,
+                        "top_provider": {"max_completion_tokens": 8192},
+                        "pricing": {"prompt": "0.00000015", "completion": "0.0000006"},
+                    },
+                    {"id": "vendor/dynamic", "pricing": {"prompt": "-1", "completion": "1e999"}},
+                ]
+            },
+        )
+
+    fake_client(monkeypatch, handler)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        body = {"kind": "openrouter", "api_key": "test-only-preview-key"}
+        response = client.post("/v1/providers/preview", json=body)
+        assert response.status_code == 200 and "test-only-preview-key" not in response.text
+        priced, dynamic = response.json()["models"]
+        assert priced == {
+            "id": "vendor/priced",
+            "context_limit": 131072,
+            "output_limit": 8192,
+            "input_usd_per_million": "0.15",
+            "output_usd_per_million": "0.6",
+        }
+        assert dynamic["input_usd_per_million"] is None
+        assert dynamic["output_usd_per_million"] is None
+        assert not [p for p in client.get("/v1/providers").json()["providers"] if not p["synthetic"]]
+        for bad in ({**body, "kind": "compatible"}, {**body, "api_key": "line\nbreak"}):
+            assert client.post("/v1/providers/preview", json=bad).status_code == 422
+
+
+def test_provider_preview_reports_a_rejected_key(isolated, monkeypatch):
+    fake_client(monkeypatch, lambda request: httpx.Response(401, json={}))
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        body = {"kind": "openai", "api_key": "test-only-preview-key"}
+        result = client.post("/v1/providers/preview", json=body).json()
+        assert result == {"health": "credential_rejected", "models": [], "inference_tested": False}

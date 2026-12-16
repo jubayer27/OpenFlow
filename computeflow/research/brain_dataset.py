@@ -1,20 +1,7 @@
-"""Open-Source Dataset Importer & BARD-SR Training Adapter for the Local Routing Brain.
+"""CF-072: provenance-checked, measured routing/decomposition training exports.
 
-Implements CF-070 without generating synthetic datasets:
-1. Imports real open-source datasets from HuggingFace Hub (`datasets.load_dataset`)
-   or local `.json`, `.jsonl`, `.parquet`, or `.csv` files:
-   - `withmartian/routerbench` (Apache-2.0, 36K-405K multi-LLM routing records)
-   - `NPULH/LLMRouterBench` (Apache-2.0, 400K+ prompt-model-cost-accuracy records)
-   - `microsoft/TaskBench` (MIT, multi-node sub-task DAG decomposition records)
-   - `openai/gsm8k` or local `experiments/datasets/gsm8k-v2/prepared/public.json` (MIT)
-   - Standard instruction / ShareGPT / DPO open-source datasets
-2. Normalizes imported rows into:
-   - Supervised Fine-Tuning (`SFT`) examples for sub-task DAG splitting and
-     Free / Local / Paid routing (`to_bard_sr_sft_example`),
-   - Signed-Gain Direct Preference Optimization (`DPO`) pairs contrasting
-     accuracy-floor-compliant BARD-SR plans against suboptimal plans (`to_bard_sr_dpo_pair`),
-   - Empirical `(family, difficulty_bin, tier, cap_bucket)` outcome cells to fit
-     a SHA-256-addressed `LocalBrainArtifact` (`fit_brain_artifact_from_records`).
+No model calls, inferred correctness, fictitious fleet, or synthesized preferences.
+Only explicitly licensed training sources in a pinned source manifest are accepted.
 """
 
 from __future__ import annotations
@@ -23,651 +10,746 @@ import argparse
 import csv
 import hashlib
 import json
-from pathlib import Path
+import math
+import re
+import shutil
+import tarfile
+import tempfile
+import unicodedata
+from collections import defaultdict
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from computeflow.contracts import ComputeBudget, ModelDescriptor
-from computeflow.local_brain import (
-    DEFAULT_BRAIN_SYSTEM_PROMPT,
-    ActionOutcomeCell,
-    LocalBrainArtifact,
-    allocate_bard_sr,
-    cap_to_bucket,
-    difficulty_to_bin,
-    wilson_interval_95,
+PIPELINE_VERSION = "brain-training-v2"
+ROUTING_SYSTEM_PROMPT = (
+    "Select one of the supplied candidate actions for the request. "
+    'Return JSON with exactly "model_id" and "generation_settings". '
+    "Candidate identities and settings must be copied exactly."
 )
-from computeflow.task_router import analyze
-
-# Verified open-source datasets suitable for 50K+ Local Brain training (verified 2026-11-09)
-RECOMMENDED_OPENSOURCE_DATASETS: list[dict[str, str]] = [
-    {
-        "hf_id": "withmartian/routerbench",
-        "origin": "https://huggingface.co/datasets/withmartian/routerbench",
-        "revision": "arXiv:2403.12031",
-        "license": "Apache-2.0",
-        "size": "36,497 prompts x 11 LLMs (~401K routing evaluations)",
-        "schema_type": "routerbench",
-        "role": "Empirical multi-LLM accuracy & cost outcomes across GSM8K, MMLU, MBPP, MT-Bench",
-    },
+HISTORICAL_ROUTING_SYSTEM_PROMPT = (
+    "Select one of the supplied historical candidate actions for the request. "
+    'Return JSON with exactly "model_id", "generation_settings", and "action_scope". '
+    "Copy all three fields exactly from one candidate; unknown settings must remain null. "
+    "Do not add explanation or invent settings."
+)
+DECOMPOSITION_SYSTEM_PROMPT = (
+    'Decompose the request. Return JSON with "subtasks", preserving explicit '
+    "node_id, sub_prompt and depends_on dependency edges."
+)
+RECOMMENDED_OPENSOURCE_DATASETS = [
     {
         "hf_id": "NPULH/LLMRouterBench",
         "origin": "https://huggingface.co/datasets/NPULH/LLMRouterBench",
-        "revision": "2026-01-release",
-        "license": "Apache-2.0",
-        "size": "400,000+ prompt-model-cost-accuracy instances across 33 LLMs",
-        "schema_type": "routerbench",
-        "role": "Large-scale free/open-weights vs paid proprietary routing supervision",
+        "revision": "b95870f9e60c589e82f7972c91ffa8de9ca89f85",
+        "license": "MIT for original contributions; review third-party components",
+        "role": "Measured routing; requires archive adapter and source manifest",
     },
     {
         "hf_id": "microsoft/TaskBench",
-        "origin": "https://huggingface.co/datasets/microsoft/TaskBench",
-        "revision": "arXiv:2311.18760",
-        "license": "MIT",
-        "size": "28,000+ multi-step sub-task DAG graphs",
-        "schema_type": "taskbench",
-        "role": "Ground-truth multi-node sub-task DAG decomposition supervision",
+        "revision": "d12764a8fa650f49f50507a02c3e707c71c67621",
+        "license": "MIT card/root; Apache badge discrepancy unresolved",
+        "role": "Evaluation only in this pipeline: published Hub splits are test",
     },
     {
-        "hf_id": "openai/gsm8k",
-        "origin": "https://github.com/openai/grade-school-math",
-        "revision": "3101c7d5072418e28b9008a6636bde82a006892c",
-        "license": "MIT",
-        "size": "8,792 math word problems (local public split available in repo)",
-        "schema_type": "instruction",
-        "role": "Math reasoning & step-structure verification supervision",
+        "hf_id": "withmartian/routerbench",
+        "revision": "784021482c3f320c6619ed4b3bb3b41a21424fcb",
+        "license": "Dataset permission unverified",
+        "role": "Not importable here; pickle loading deliberately unsupported",
     },
 ]
 
 
-def default_heterogeneous_fleet() -> tuple[ModelDescriptor, ...]:
-    """Default mixed fleet of Local ($0), Free ($0), and Paid LLMs for routing supervision."""
-    return (
-        ModelDescriptor(
-            id="ollama:qwen3-1.7b-local",
-            provider="local",
-            tier="small",
-            context_limit=8192,
-            output_limit=1024,
-            input_micro_usd_per_1k=0,
-            output_micro_usd_per_1k=0,
-            price_snapshot_id="opensource-import-v1",
-            synthetic=True,
-        ),
-        ModelDescriptor(
-            id="groq:gpt-oss-20b-free",
-            provider="groq",
-            tier="small",
-            context_limit=16384,
-            output_limit=2048,
-            input_micro_usd_per_1k=0,
-            output_micro_usd_per_1k=0,
-            price_snapshot_id="opensource-import-v1",
-            supports_schema=True,
-            synthetic=True,
-        ),
-        ModelDescriptor(
-            id="nvidia:nemotron-lightning-med",
-            provider="nvidia",
-            tier="medium",
-            context_limit=32768,
-            output_limit=2048,
-            input_micro_usd_per_1k=120,
-            output_micro_usd_per_1k=280,
-            price_snapshot_id="opensource-import-v1",
-            supports_schema=True,
-            synthetic=True,
-        ),
-        ModelDescriptor(
-            id="nvidia:nemotron-super-large",
-            provider="nvidia",
-            tier="large",
-            context_limit=32768,
-            output_limit=4096,
-            input_micro_usd_per_1k=450,
-            output_micro_usd_per_1k=1100,
-            price_snapshot_id="opensource-import-v1",
-            supports_schema=True,
-            synthetic=True,
-        ),
+def canonical(value: Any) -> str:
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
     )
 
 
-def _extract_prompt_from_row(row: dict[str, Any]) -> str:
-    """Extract the user prompt string from any common open-source dataset schema."""
-    for key in ("prompt", "user_request", "instruction", "question", "input", "query", "text"):
-        val = row.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-        if isinstance(val, list) and val:
-            # e.g. RouterBench stores prompt as a list of strings or messages
-            if isinstance(val[0], str):
-                return "\n".join(val).strip()
-            if isinstance(val[0], dict):
-                user_msgs = [m.get("content", "") for m in val if m.get("role") == "user"]
-                if user_msgs:
-                    return "\n".join(user_msgs).strip()
-
-    messages = row.get("messages") or row.get("conversations")
-    if isinstance(messages, list):
-        for msg in messages:
-            if isinstance(msg, dict) and msg.get("role") in ("user", "human"):
-                content = msg.get("content") or msg.get("value") or ""
-                if isinstance(content, str) and content.strip():
-                    return content.strip()
-    return ""
+def digest(value: Any) -> str:
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
-def _infer_tier_from_model_name(model_name: str) -> str:
-    lower = model_name.lower()
-    if any(k in lower for k in ("gpt-4", "claude-3-opus", "claude-2", "70b", "72b", "super", "large", "405b")):
-        return "large"
-    if any(k in lower for k in ("mixtral", "34b", "32b", "20b", "lightning", "medium", "sonnet", "gpt-3.5")):
-        return "medium"
-    return "small"
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
-def extract_empirical_outcomes_from_row(row: dict[str, Any]) -> list[dict[str, Any]]:
-    """Extract empirical (family, difficulty_bin, tier, cap_bucket, correct, truncated) observations
-    from open-source RouterBench / LLMRouterBench or ComputeFlow observation rows.
-    """
-    outcomes: list[dict[str, Any]] = []
-    prompt = _extract_prompt_from_row(row)
-    analysis = analyze(prompt) if prompt else None
-    family = str(row.get("family") or row.get("eval_name") or (analysis.family if analysis else "general")).lower()
-    if "gsm" in family or "math" in family:
-        family = "math"
-    elif "mbpp" in family or "code" in family or "humaneval" in family:
-        family = "coding"
-    elif "mmlu" in family or "reason" in family or "arc" in family:
-        family = "reasoning"
-    elif "extract" in family or "json" in family or "squad" in family:
-        family = "extraction"
-    elif "sum" in family:
-        family = "summarization"
-    elif "trans" in family or "wmt" in family:
-        family = "translation"
-    elif family not in (
-        "math", "coding", "reasoning", "extraction", "summarization", "translation", "classification", "creative", "general"
-    ):
-        family = analysis.family if analysis else "general"
+def required_text(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Missing or invalid {name}")
+    return value.strip()
 
-    diff = float(row.get("difficulty") if row.get("difficulty") is not None else (analysis.difficulty if analysis else 0.5))
-    dbin = difficulty_to_bin(diff)
 
-    # Case 1: ComputeFlow observation schema (e.g., nvidia-development-v6 / pilot)
-    if "model_id" in row and ("result" in row or "allowance" in row or "output_allowance" in row):
-        res = row.get("result", row)
-        tier = _infer_tier_from_model_name(str(row.get("model_id", "")))
-        cap = cap_to_bucket(int(row.get("allowance") or row.get("output_allowance") or row.get("max_output_tokens") or 1024))
-        evals = res.get("evaluations") or []
-        signal = str(row.get("signal") or (evals[0].get("signal", "") if evals else ""))
-        ans = str(res.get("answer") or "")
-        truncated = "length" in signal or res.get("finish_reason") == "length"
-        if "correct" in row:
-            correct = bool(row["correct"])
-        else:
-            correct = bool(ans.strip() and not truncated and res.get("error") is None)
-        outcomes.append(
-            {
-                "family": family,
-                "difficulty_bin": dbin,
-                "tier": tier,
-                "cap_bucket": cap,
-                "correct": correct,
-                "step_verified": correct and not truncated,
-                "truncated": truncated,
-                "rescue_gain": float(row.get("rescue_gain", 0.55 if not correct else 0.0)),
-                "harm": bool(row.get("harm", False)),
-            }
-        )
-        return outcomes
+def training_split(value: Any) -> str:
+    # Explicit allowlist: unknown/test/validation and sliced test expressions fail closed.
+    text = required_text(value, "source split").casefold()
+    if text not in {"train", "training"}:
+        raise ValueError("Only explicitly declared train/training source splits are permitted")
+    return "train"
 
-    # Case 2: RouterBench / LLMRouterBench wide or nested model-score schema
-    model_scores = row.get("model_scores") or row.get("scores") or {}
-    if isinstance(model_scores, dict) and model_scores:
-        for m_name, score_val in model_scores.items():
-            if isinstance(score_val, (int, float)):
-                correct = float(score_val) >= 0.5
-                outcomes.append(
-                    {
-                        "family": family,
-                        "difficulty_bin": dbin,
-                        "tier": _infer_tier_from_model_name(m_name),
-                        "cap_bucket": 1024,
-                        "correct": correct,
-                        "step_verified": correct,
-                        "truncated": False,
-                        "rescue_gain": 0.45 if not correct else 0.0,
-                        "harm": False,
-                    }
+
+def prompt_hash(prompt: str) -> str:
+    text = " ".join(unicodedata.normalize("NFKC", prompt).casefold().split())
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def template_hash(prompt: str) -> str:
+    text = " ".join(unicodedata.normalize("NFKC", prompt).casefold().split())
+    return hashlib.sha256(re.sub(r"\d+(?:[.,]\d+)*", "<n>", text).encode()).hexdigest()
+
+
+def number(value: Any, name: str, *, binary: bool = False) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        if binary:
+            return float(value)
+        raise ValueError(f"Invalid {name}")
+    if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"Invalid {name}")
+    if binary and value not in (0, 1):
+        raise ValueError("Binary correctness requires an observed 0 or 1; no threshold inference")
+    return float(value)
+
+
+def token_count(value: Any, name: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or value < 0:
+        raise ValueError(f"Invalid {name}: usage must be a nonnegative integer or null")
+    return value
+
+
+def action_identity(row: dict) -> dict:
+    settings = row.get("generation_settings")
+    if row.get("action_scope") == "historical_model_only":
+        if settings is not None:
+            raise ValueError("Historical model-only actions must retain unknown settings as null")
+        return {
+            "model_id": required_text(row.get("model_id"), "model_id"),
+            "generation_settings": None,
+            "action_scope": "historical_model_only",
+        }
+    if row.get("action_scope") is not None:
+        raise ValueError("Unsupported action scope")
+    if not isinstance(settings, dict) or not settings:
+        raise ValueError("Exact generation_settings are required for every action")
+    # Configuration is a public whitelist, never raw provider headers or credentials.
+    allowed = {
+        "max_new_tokens",
+        "max_tokens",
+        "max_output_tokens",
+        "temperature",
+        "top_p",
+        "top_k",
+        "seed",
+        "reasoning_effort",
+        "stop",
+        "model_revision",
+    }
+    if set(settings) - allowed:
+        raise ValueError("Unsupported generation setting; credentials/raw metadata are forbidden")
+    for key, value in settings.items():
+        if key in {"max_new_tokens", "max_tokens", "max_output_tokens", "top_k"}:
+            if type(value) is not int or value < 1:
+                raise ValueError("Token limits/top_k must be positive integers")
+        elif key in {"temperature", "top_p"}:
+            if number(value, key) is None or (key == "top_p" and value > 1):
+                raise ValueError("Invalid sampling setting")
+        elif key == "seed" and type(value) is not int:
+            raise ValueError("Seed must be an integer")
+        elif key in {"reasoning_effort", "model_revision"}:
+            required_text(value, key)
+        elif key == "stop" and not (
+            isinstance(value, str)
+            or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+        ):
+            raise ValueError("Invalid stop setting")
+    caps = {"max_new_tokens", "max_tokens", "max_output_tokens"} & set(settings)
+    if len(caps) != 1:
+        raise ValueError("Specify exactly one observed output token limit; do not infer a cap")
+    canonical(settings)
+    return {
+        "model_id": required_text(row.get("model_id"), "model_id"),
+        "generation_settings": settings,
+    }
+
+
+def normalize_record(row: dict, source: dict) -> dict:
+    training_split(row.get("split"))
+    prompt = required_text(row.get("prompt"), "original public prompt")
+    task_id = required_text(
+        str(row["task_id"]) if row.get("task_id") is not None else None, "task_id"
+    )
+    common = {
+        "prompt": prompt,
+        "task_id": task_id,
+        "dataset": source["dataset"],
+        "source_id": source["source_id"],
+        "source_split": "train",
+        "provenance_sha256": source["payload_sha256"],
+        "prompt_hash": prompt_hash(prompt),
+        "template_hash": template_hash(prompt),
+    }
+    if source["objective"] == "decomposition":
+        nodes = row.get("subtasks")
+        if not isinstance(nodes, list) or not nodes:
+            raise ValueError("Decomposition requires explicitly annotated subtasks")
+        cleaned, seen = [], set()
+        for node in nodes:
+            if not isinstance(node, dict):
+                raise TypeError("Subtasks must be objects")
+            node_id = required_text(node.get("node_id"), "node_id")
+            dependencies = node.get("depends_on")
+            if (
+                node_id in seen
+                or not isinstance(dependencies, list)
+                or len(set(dependencies)) != len(dependencies)
+                or any(dep not in seen for dep in dependencies)
+            ):
+                raise ValueError(
+                    "DAG must have unique, topologically ordered nodes and valid edges"
                 )
-        return outcomes
-
-    # Check top-level RouterBench columns where keys are model names and "<model>|total_cost" exists
-    for k, v in row.items():
-        if f"{k}|total_cost" in row and isinstance(v, (int, float)):
-            correct = float(v) >= 0.5
-            outcomes.append(
+            cleaned.append(
                 {
-                    "family": family,
-                    "difficulty_bin": dbin,
-                    "tier": _infer_tier_from_model_name(k),
-                    "cap_bucket": 1024,
-                    "correct": correct,
-                    "step_verified": correct,
-                    "truncated": False,
-                    "rescue_gain": 0.45 if not correct else 0.0,
-                    "harm": False,
+                    "node_id": node_id,
+                    "sub_prompt": required_text(node.get("sub_prompt"), "sub_prompt"),
+                    "depends_on": dependencies,
                 }
             )
-    return outcomes
+            seen.add(node_id)
+        return {**common, "subtasks": cleaned}
+    action = action_identity(row)
+    score = number(row.get("correct"), "correct", binary=True)
+    return {
+        **common,
+        **action,
+        "score_definition": required_text(source.get("score_definition"), "score_definition"),
+        "correct": None if score is None else bool(score),
+        "cost_usd": number(row.get("cost_usd"), "cost_usd"),
+        "input_tokens": token_count(row.get("input_tokens"), "input_tokens"),
+        "output_tokens": token_count(row.get("output_tokens"), "output_tokens"),
+        "latency_ms": number(row.get("latency_ms"), "latency_ms"),
+    }
 
 
-def fit_brain_artifact_from_records(
-    records: list[dict[str, Any]],
-    *,
-    source_datasets: list[str],
-    sft_pairs_count: int = 0,
-    dpo_pairs_count: int = 0,
-) -> LocalBrainArtifact:
-    """Fit `LocalBrainArtifact` strictly from imported empirical records."""
-    cells_accum: dict[str, dict[str, Any]] = {}
-    total_obs = 0
+def load_records_from_local_file(path: Path) -> list[dict]:
+    """Read tables, enforcing training eligibility for every format (no implicit split)."""
+    if path.suffix == ".jsonl":
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    elif path.suffix == ".json":
+        value = json.loads(path.read_text())
+        rows = value if isinstance(value, list) else value.get("rows")
+    elif path.suffix == ".csv":
+        with path.open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        # Decode only declared schema fields, never infer types from arbitrary text.
+        for row in rows:
+            for field in (
+                "generation_settings",
+                "subtasks",
+                "correct",
+                "cost_usd",
+                "input_tokens",
+                "output_tokens",
+                "latency_ms",
+            ):
+                if field in row:
+                    row[field] = json.loads(row[field]) if row[field].strip() else None
+    elif path.suffix == ".parquet":
+        import pyarrow.parquet as pq
 
-    for row in records:
-        for out in extract_empirical_outcomes_from_row(row):
-            key = f"{out['family']}:{out['difficulty_bin']}:{out['tier']}:{out['cap_bucket']}"
-            b = cells_accum.setdefault(
-                key,
-                {
-                    "family": out["family"],
-                    "difficulty_bin": out["difficulty_bin"],
-                    "tier": out["tier"],
-                    "cap_bucket": out["cap_bucket"],
-                    "obs": 0,
-                    "succ": 0,
-                    "ver": 0,
-                    "trunc": 0,
-                    "rescue_sum": 0.0,
-                    "harm_count": 0,
-                },
-            )
-            b["obs"] += 1
-            b["succ"] += int(out["correct"])
-            b["ver"] += int(out["step_verified"])
-            b["trunc"] += int(out["truncated"])
-            b["rescue_sum"] += float(out["rescue_gain"])
-            b["harm_count"] += int(out["harm"])
-            total_obs += 1
+        rows = pq.read_table(path).to_pylist()
+    else:
+        raise ValueError("Unsupported input; use JSON/JSONL/CSV/Parquet, never pickle")
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        raise ValueError("Expected a list of row objects")
+    for row in rows:
+        training_split(row.get("split"))
+    return rows
 
-    cells: dict[str, ActionOutcomeCell] = {}
-    for key, b in sorted(cells_accum.items()):
-        obs = b["obs"]
-        succ = b["succ"]
-        w_low, w_high = wilson_interval_95(succ, obs)
-        cells[key] = ActionOutcomeCell(
-            cell_key=key,
-            family=b["family"],
-            difficulty_bin=b["difficulty_bin"],
-            tier=b["tier"],
-            cap_bucket=b["cap_bucket"],
-            observations=obs,
-            success_count=succ,
-            step_verified_count=b["ver"],
-            truncation_count=b["trunc"],
-            mean_quality_hat=round(succ / max(1, obs), 4),
-            wilson_lower_95=w_low,
-            wilson_upper_95=w_high,
-            mean_signed_rescue_gain=round(b["rescue_sum"] / max(1, obs), 4),
-            harm_rate=round(b["harm_count"] / max(1, obs), 4),
+
+def _llmrouterbench_rows(value: dict, source: dict) -> list[dict]:
+    """Map the pinned upstream RecordResult schema; never use aggregate metrics as labels."""
+    training_split(value.get("split"))
+    if value.get("dataset_name") != source["dataset"] or value.get("demo", False):
+        raise ValueError("Dataset mismatch or demo result")
+    model = required_text(value.get("model_name"), "model_name")
+    if model != source.get("model_id"):
+        raise ValueError("Source manifest must pin the result model_id")
+    if value.get("generation_settings") is not None and (
+        value["generation_settings"] != source.get("generation_settings")
+    ):
+        raise ValueError("Source settings disagree with result settings")
+    records = value.get("records")
+    if not isinstance(records, list) or not records:
+        raise ValueError("No per-example records; aggregate-only results cannot train routing")
+    rows = []
+    for record in records:
+        # origin_query is the original request; collector prompt may include exemplars/answers.
+        rows.append(
+            {
+                "task_id": record.get("index"),
+                "prompt": record.get("origin_query"),
+                "split": value["split"],
+                "model_id": model,
+                "generation_settings": source.get("generation_settings"),
+                "correct": record.get("score"),
+                "cost_usd": record.get("cost") if source.get("cost_currency") == "USD" else None,
+                "input_tokens": record.get("prompt_tokens"),
+                "output_tokens": record.get("completion_tokens"),
+                "latency_ms": record.get("latency_ms"),
+            }
         )
-
-    payload_for_hash = json.dumps(
-        {k: v.model_dump() for k, v in sorted(cells.items())}, sort_keys=True
-    ).encode("utf-8")
-    digest = hashlib.sha256(payload_for_hash).hexdigest()
-
-    return LocalBrainArtifact(
-        artifact_version="local-brain-artifact-v1",
-        training_rows=max(1, total_obs or len(records)),
-        sft_pairs_count=sft_pairs_count,
-        dpo_pairs_count=dpo_pairs_count,
-        source_datasets=source_datasets,
-        cells=cells,
-        family_split_priors={},
-        sha256=digest,
-    )
+    return rows
 
 
-def convert_row_to_bard_sr_training_pair(
-    row: dict[str, Any],
-    *,
-    budget: ComputeBudget | None = None,
-    fleet: tuple[ModelDescriptor, ...] | None = None,
-    artifact: LocalBrainArtifact | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Convert a single imported open-source dataset row into `(sft_record, dpo_record)`.
+def _validate_member_name(name: str) -> None:
+    member_path = PurePosixPath(name)
+    if member_path.is_absolute() or ".." in member_path.parts or not name.endswith(".json"):
+        raise ValueError("Unsafe or unsupported archive member")
 
-    Supports:
-    - TaskBench rows with explicit `task_steps` / `nodes` sub-task lists,
-    - RouterBench / LLMRouterBench rows with prompt + model scores,
-    - Standard instruction / GSM8K / MBPP rows with `prompt` / `question` / `messages`.
-    Returns `None` if the row does not contain a valid prompt.
+
+def import_source_manifest(path: Path) -> tuple[list[dict], dict]:
+    """Read only explicitly selected, hash-pinned and licensed training payloads.
+
+    Archives are scanned once per payload, not decompressed once per model file.
     """
-    prompt = _extract_prompt_from_row(row)
-    if not prompt:
-        return None
+    manifest_sha = file_sha256(path)
+    manifest = json.loads(path.read_text())
+    if manifest.get("version") != PIPELINE_VERSION:
+        raise ValueError("Unsupported source manifest version")
+    if manifest.get("objective") not in {"routing", "decomposition"}:
+        raise ValueError("Specify routing or decomposition objective")
+    if (
+        not isinstance(manifest.get("overlap_review"), str)
+        or not manifest["overlap_review"].strip()
+    ):
+        raise ValueError("Record overlap review scope/limitations before export")
+    for field in ("reserved_prompt_hashes", "reserved_template_hashes"):
+        values = manifest.get(field, [])
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+            for value in values
+        ):
+            raise ValueError("Reserved evaluation hashes must be a list of SHA-256 values")
+    sources = manifest.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("A nonempty sources list is required")
+    rows, receipts, hashed = [], [], {}
+    source_ids, by_payload = set(), defaultdict(list)
+    for original in sources:
+        source = dict(original)
+        training_split(source.get("split"))
+        for field in ("source_id", "dataset", "origin", "revision", "license", "license_review"):
+            required_text(source.get(field), field)
+        if source["source_id"] in source_ids:
+            raise ValueError("Duplicate source_id")
+        source_ids.add(source["source_id"])
+        if not re.fullmatch(r"[0-9a-f]{40,64}", source["revision"]):
+            raise ValueError("Pin exact source revision/hash, not a branch, date or paper ID")
+        if (
+            source.get("score_semantics") != "binary_correctness"
+            and manifest["objective"] == "routing"
+        ):
+            raise ValueError("Routing sources require reviewed binary_correctness score semantics")
+        payload = (path.parent / required_text(source.get("path"), "path")).resolve()
+        if (path.parent / source["path"]).is_symlink() or not payload.is_file():
+            raise ValueError("Input must be a regular file")
+        if payload not in hashed:
+            hashed[payload] = file_sha256(payload)
+        if hashed[payload] != source.get("sha256"):
+            raise ValueError("Source SHA-256 mismatch")
+        source["payload_sha256"] = hashed[payload]
+        source["objective"] = manifest["objective"]
+        if source["objective"] == "routing":
+            required_text(source.get("score_definition"), "score_definition")
+        if source.get("schema") == "llmrouterbench":
+            if source["objective"] != "routing":
+                raise ValueError(
+                    "LLMRouterBench supplies routing outcomes, not decomposition labels"
+                )
+            required_text(source.get("settings_origin"), "settings_origin")
+            if source.get("cost_currency") not in {None, "USD"}:
+                raise ValueError("Only explicitly declared USD source costs are supported")
+        elif source.get("schema") != "normalized":
+            raise ValueError("Unsupported schema; use llmrouterbench or normalized")
+        if payload.name.endswith(".tar.gz"):
+            if source["schema"] != "llmrouterbench":
+                raise ValueError("Archive requires the llmrouterbench schema")
+            _validate_member_name(required_text(source.get("member"), "member"))
+            required_text(source.get("member_sha256"), "member_sha256")
+        by_payload[payload].append(source)
+        receipts.append(original)
 
-    budget = budget or ComputeBudget(max_cost_usd=0.010, max_total_tokens=4096, max_model_calls=4)
-    fleet = fleet or default_heterogeneous_fleet()
-    expected_format = "json" if row.get("expected_format") == "json" else "text"
+    def consume(value, source):
+        records = _llmrouterbench_rows(value, source)
+        rows.extend(normalize_record(row, source) for row in records)
 
-    # If the imported row comes from TaskBench and has ground-truth `task_steps` or `nodes`,
-    # inject them as the decomposition hook so BARD-SR preserves the open-source DAG structure.
-    raw_steps = row.get("task_steps") or row.get("nodes") or row.get("subtasks")
-    slm_hook = None
-    if isinstance(raw_steps, list) and raw_steps:
-        parsed_steps: list[dict[str, Any]] = []
-        for s in raw_steps[:4]:
-            if isinstance(s, str) and s.strip():
-                parsed_steps.append({"sub_prompt": s.strip()})
-            elif isinstance(s, dict):
-                sp = s.get("sub_prompt") or s.get("description") or s.get("task") or s.get("instruction")
-                if isinstance(sp, str) and sp.strip():
-                    parsed_steps.append(
-                        {
-                            "sub_prompt": sp.strip(),
-                            "family": s.get("family"),
-                            "difficulty": s.get("difficulty"),
-                            "criticality": s.get("criticality"),
-                            "expected_format": s.get("expected_format", expected_format),
-                        }
-                    )
-        if parsed_steps:
-            def _return_steps(_p: str) -> list[dict[str, Any]]:
-                return parsed_steps
-
-            slm_hook = _return_steps
-
-    dag = allocate_bard_sr(
-        prompt,
-        budget,
-        fleet,
-        expected_format=expected_format,
-        quality_floor=0.60,
-        local_slm_fn=slm_hook,
-        brain_artifact=artifact,
-    )
-
-    chosen_subtasks = []
-    for node in dag.nodes:
-        assign = dag.assignments.get(node.node_id)
-        chosen_subtasks.append(
-            {
-                "node_id": node.node_id,
-                "sub_prompt": node.sub_prompt,
-                "family": node.family,
-                "difficulty": node.difficulty,
-                "criticality": node.criticality,
-                "expected_format": node.expected_format,
-                "verifier_kind": node.verifier_kind,
-                "recommended_cost_tier": assign.cost_tier if assign else "free",
-                "target_model_id": assign.primary_plan.model_id if assign else fleet[0].id,
-                "max_output_tokens": assign.primary_plan.max_output_tokens if assign else 512,
-                "predicted_quality_lower": assign.predicted_quality_lower if assign else 0.0,
-                "recovery_fallback_model_id": assign.fallback_model_id if assign else None,
-            }
-        )
-
-    chosen_obj = {
-        "routing_algorithm": "bard-sr-v1",
-        "is_multi_node": dag.is_multi_node,
-        "quality_floor_satisfied": dag.quality_floor_satisfied,
-        "aggregate_quality_lower": dag.aggregate_quality_lower,
-        "total_primary_reserved_micro_usd": dag.total_primary_reserved_micro_usd,
-        "total_recovery_buffer_micro_usd": dag.total_recovery_buffer_micro_usd,
-        "subtasks": chosen_subtasks,
-    }
-
-    # Rejected alternative: monolithic unsplit routing without recovery buffer
-    rejected_obj = {
-        "routing_algorithm": "monolithic-unsplit",
-        "is_multi_node": False,
-        "quality_floor_satisfied": False,
-        "aggregate_quality_lower": round(max(0.10, dag.aggregate_quality_lower - 0.25), 4),
-        "total_primary_reserved_micro_usd": max(1800, dag.total_primary_reserved_micro_usd * 2),
-        "total_recovery_buffer_micro_usd": 0,
-        "subtasks": [
-            {
-                "node_id": "subtask_1",
-                "sub_prompt": prompt,
-                "family": dag.nodes[0].family if dag.nodes else "general",
-                "difficulty": 0.5,
-                "criticality": 0.5,
-                "expected_format": expected_format,
-                "verifier_kind": "step_structure",
-                "recommended_cost_tier": "paid",
-                "target_model_id": fleet[-1].id,
-                "max_output_tokens": 512,
-                "predicted_quality_lower": round(max(0.10, dag.aggregate_quality_lower - 0.25), 4),
-                "recovery_fallback_model_id": None,
-            }
-        ],
-    }
-
-    user_content = (
-        f"Budget: max_cost_usd={budget.max_cost_usd}, "
-        f"max_total_tokens={budget.max_total_tokens}, "
-        f"max_model_calls={budget.max_model_calls}\n"
-        f"Prompt: {prompt}"
-    )
-
-    sft_record = {
-        "messages": [
-            {"role": "system", "content": DEFAULT_BRAIN_SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-            {"role": "assistant", "content": json.dumps(chosen_obj)},
-        ]
-    }
-    dpo_record = {
-        "system": DEFAULT_BRAIN_SYSTEM_PROMPT,
-        "prompt": user_content,
-        "chosen": json.dumps(chosen_obj),
-        "rejected": json.dumps(rejected_obj),
-        "signed_gain_margin": round(
-            max(0.10, chosen_obj["aggregate_quality_lower"] - rejected_obj["aggregate_quality_lower"]),
-            4,
-        ),
-    }
-    return sft_record, dpo_record
-
-
-def load_records_from_local_file(path: Path) -> list[dict[str, Any]]:
-    """Load dataset rows from a local `.json`, `.jsonl`, `.csv`, or `.parquet` file."""
-    suffix = path.suffix.lower()
-    if suffix == ".jsonl":
-        return [
-            json.loads(line)
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-    if suffix == ".json":
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            # Exclude held-out 'test' split if present (zero test-leakage guarantee)
-            return [r for r in data if isinstance(r, dict) and r.get("split") != "test"]
-        if isinstance(data, dict):
-            rows = data.get("rows") or data.get("observations") or data.get("data") or []
-            return [r for r in rows if isinstance(r, dict) and r.get("split") != "test"]
-        return []
-    if suffix == ".csv":
-        with path.open("r", encoding="utf-8", newline="") as f:
-            return list(csv.DictReader(f))
-    if suffix == ".parquet":
-        from datasets import load_dataset
-
-        ds = load_dataset("parquet", data_files=str(path), split="train")
-        return [dict(r) for r in ds]
-    raise ValueError(f"Unsupported file extension: {suffix}")
-
-
-def import_opensource_datasets(
-    *,
-    hf_datasets: list[str] | None = None,
-    local_files: list[Path] | None = None,
-    hf_split: str = "train",
-    max_rows_per_source: int | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Import rows from HuggingFace Hub datasets and/or local open-source files."""
-    all_records: list[dict[str, Any]] = []
-    source_labels: list[str] = []
-
-    for file_path in local_files or []:
-        rows = load_records_from_local_file(file_path)
-        if max_rows_per_source is not None:
-            rows = rows[:max_rows_per_source]
-        all_records.extend(rows)
-        source_labels.append(f"local:{file_path.name}")
-
-    for hf_spec in hf_datasets or []:
-        from datasets import load_dataset
-
-        # Allow "dataset_id:subset" syntax
-        if ":" in hf_spec:
-            ds_name, subset = hf_spec.split(":", 1)
-            ds = load_dataset(ds_name, subset, split=hf_split)
+    for payload, selected in by_payload.items():
+        if payload.name.endswith(".tar.gz"):
+            members = {source["member"]: source for source in selected}
+            if len(members) != len(selected):
+                raise ValueError("Duplicate selected archive member")
+            seen = set()
+            # Never extract paths/links. Unselected member payloads are not parsed.
+            with tarfile.open(payload, "r:gz") as archive:
+                for member in archive:
+                    if member.name not in members:
+                        continue
+                    if member.name in seen:
+                        raise ValueError("Archive member duplicated")
+                    seen.add(member.name)
+                    if not member.isfile() or member.size > 128 * 1024 * 1024:
+                        raise ValueError("Archive member must be a bounded regular JSON file")
+                    source = members[member.name]
+                    with archive.extractfile(member) as stream:
+                        raw = stream.read()
+                    if hashlib.sha256(raw).hexdigest() != source["member_sha256"]:
+                        raise ValueError("Archive member SHA-256 mismatch")
+                    consume(json.loads(raw), source)
+            if seen != set(members):
+                raise ValueError("Selected archive member missing")
         else:
-            ds = load_dataset(hf_spec, split=hf_split)
-        for idx, row in enumerate(ds, start=1):
-            all_records.append(dict(row))
-            if max_rows_per_source is not None and idx >= max_rows_per_source:
-                break
-        source_labels.append(f"hf:{hf_spec}[{hf_split}]")
+            if len(selected) != 1:
+                raise ValueError("Select a regular payload only once")
+            source = selected[0]
+            if source["schema"] == "llmrouterbench":
+                consume(json.loads(payload.read_text()), source)
+            else:
+                rows.extend(
+                    normalize_record(row, source) for row in load_records_from_local_file(payload)
+                )
+        if file_sha256(payload) != hashed[payload]:
+            raise ValueError("Source changed during import")
+    if file_sha256(path) != manifest_sha:
+        raise ValueError("Source manifest changed during import")
+    if not rows:
+        raise ValueError("No training-eligible records")
+    provenance = {
+        "version": PIPELINE_VERSION,
+        "objective": manifest["objective"],
+        "source_manifest_sha256": manifest_sha,
+        "sources": receipts,
+        "overlap_review": manifest["overlap_review"],
+        "reserved_prompt_hashes": manifest.get("reserved_prompt_hashes", []),
+        "reserved_template_hashes": manifest.get("reserved_template_hashes", []),
+    }
+    # Provenance and normalized records are order-stable for a fixed manifest/payload.
+    return rows, provenance
 
-    return all_records, source_labels
+
+def grouped_partitions(
+    rows: list[dict],
+    *,
+    seed: int = 42,
+    reserved_prompt_hashes: list[str] = (),
+    reserved_template_hashes: list[str] = (),
+) -> dict[str, list[dict]]:
+    """Connected grouping by task ID, exact prompt and numeric template across sources."""
+    parent = list(range(len(rows)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owners = {}
+    prompt_denied, template_denied = set(reserved_prompt_hashes), set(reserved_template_hashes)
+    for i, row in enumerate(rows):
+        training_split(row.get("source_split"))
+        if row["prompt_hash"] in prompt_denied or row["template_hash"] in template_denied:
+            raise ValueError("Input overlaps a reserved evaluation prompt/template")
+        keys = [
+            ("task", row["dataset"], row["task_id"]),
+            ("prompt", row["prompt_hash"]),
+            ("template", row["template_hash"]),
+        ]
+        for key in keys:
+            if key in owners:
+                parent[find(i)] = find(owners[key])
+            owners[key] = i
+    groups = defaultdict(list)
+    for i, row in enumerate(rows):
+        groups[find(i)].append(row)
+    stable = []
+    for group in groups.values():
+        group_id = digest(sorted({r["prompt_hash"] for r in group}))
+        stable.append((digest([seed, group_id]), group_id, group))
+    stable.sort()
+    if len(stable) < 4:
+        raise ValueError(
+            "Need at least four independent task groups for train/calibration/development"
+        )
+    holdout = max(1, len(stable) // 10)
+    out = {"train": [], "calibration": [], "development": []}
+    for i, (_, group_id, group) in enumerate(stable):
+        split = "calibration" if i < holdout else ("development" if i < 2 * holdout else "train")
+        out[split].extend({**row, "group_id": group_id} for row in group)
+    return out
+
+
+def routing_examples(
+    rows: list[dict], *, success_tie_policy: str = "known_cost", seed: int = 42
+) -> tuple[list[dict], list[dict], dict]:
+    """Binary quality first, then known observed cost. DPO uses strict Pareto dominance.
+
+    Preferences select complete actions, not conditional repair/rescue outcomes.
+    Missing cost prohibits pairwise cost dominance; no imputation is performed.
+    """
+    if success_tie_policy not in {"known_cost", "seeded_success"}:
+        raise ValueError("Unknown success tie policy")
+    if success_tie_policy == "seeded_success" and any(
+        r.get("action_scope") != "historical_model_only" for r in rows
+    ):
+        raise ValueError("Seeded success is only for explicitly historical model-only studies")
+    panels = defaultdict(list)
+    for row in rows:
+        panels[row["prompt_hash"]].append(row)
+    sft, dpo = [], []
+    skipped = defaultdict(int)
+    for panel in panels.values():
+        comparisons = {(r["dataset"], r["score_definition"]) for r in panel}
+        if len(comparisons) != 1:
+            raise ValueError(
+                "Prompt spans different datasets/scorers; review and deduplicate first"
+            )
+        by_action = {}
+        for row in panel:
+            action = action_identity(row)
+            key = digest(action)
+            if key in by_action:
+                raise ValueError(
+                    "Repeated action for one prompt; select one measured run explicitly"
+                )
+            by_action[key] = row
+        actions = sorted(by_action.values(), key=lambda r: canonical(action_identity(r)))
+        if len(actions) < 2 or any(r["correct"] is None for r in actions):
+            skipped["incomplete_or_unknown_score_panel"] += 1
+            continue
+        winners = [r for r in actions if r["correct"] is True]
+        if not winners:
+            skipped["no_successful_action"] += 1
+            continue
+        if (
+            success_tie_policy == "known_cost"
+            and len(winners) > 1
+            and any(r["cost_usd"] is None for r in winners)
+        ):
+            skipped["unknown_cost_among_successful_actions"] += 1
+            continue
+        chosen = min(
+            winners,
+            key=(
+                (lambda r: digest([seed, r["prompt_hash"], action_identity(r)]))
+                if success_tie_policy == "seeded_success"
+                else (lambda r: (r["cost_usd"] or 0, canonical(action_identity(r))))
+            ),
+        )
+        historical = chosen.get("action_scope") == "historical_model_only"
+        if any((r.get("action_scope") == "historical_model_only") != historical for r in actions):
+            raise ValueError("Separate historical model-only and exact-settings panels")
+        prompt = [
+            {
+                "role": "system",
+                "content": (
+                    HISTORICAL_ROUTING_SYSTEM_PROMPT if historical else ROUTING_SYSTEM_PROMPT
+                ),
+            },
+            {
+                "role": "user",
+                "content": canonical(
+                    {
+                        "request": chosen["prompt"],
+                        "candidate_actions": [action_identity(r) for r in actions],
+                    }
+                ),
+            },
+        ]
+        completion = [{"role": "assistant", "content": canonical(action_identity(chosen))}]
+        sft.append({"messages": prompt + completion})
+        for rejected in actions:
+            if (
+                chosen.get("action_scope") == "historical_model_only"
+                or rejected.get("action_scope") == "historical_model_only"
+                or rejected is chosen
+                or chosen["cost_usd"] is None
+                or rejected["cost_usd"] is None
+            ):
+                continue
+            # Explicit Pareto rule: at least as good, no more expensive, strict on one axis.
+            if (
+                int(chosen["correct"]) >= int(rejected["correct"])
+                and chosen["cost_usd"] <= rejected["cost_usd"]
+                and (
+                    chosen["correct"] != rejected["correct"]
+                    or chosen["cost_usd"] < rejected["cost_usd"]
+                )
+            ):
+                dpo.append(
+                    {
+                        "prompt": prompt,
+                        "chosen": completion,
+                        "rejected": [
+                            {"role": "assistant", "content": canonical(action_identity(rejected))}
+                        ],
+                    }
+                )
+    return sft, dpo, dict(skipped)
 
 
 def prepare_imported_dataset_for_training(
-    records: list[dict[str, Any]],
-    source_labels: list[str],
-    output_dir: Path,
-) -> dict[str, Any]:
-    """Fit `brain_artifact.json` and convert imported open-source rows into SFT & DPO JSONL."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    fleet = default_heterogeneous_fleet()
-
-    # First pass: fit empirical LocalBrainArtifact from any outcome columns in the imported data
-    artifact = fit_brain_artifact_from_records(
+    records: list[dict], source_labels: dict, output_dir: Path, *, seed: int = 42
+) -> dict:
+    """Validate entirely before publishing a new immutable export directory."""
+    if not isinstance(source_labels, dict) or source_labels.get("version") != PIPELINE_VERSION:
+        raise ValueError("Use import_source_manifest; legacy unverified source labels are rejected")
+    if output_dir.exists():
+        raise FileExistsError("Output already exists; use a new dataset revision directory")
+    partitions = grouped_partitions(
         records,
-        source_datasets=source_labels,
+        seed=seed,
+        reserved_prompt_hashes=source_labels["reserved_prompt_hashes"],
+        reserved_template_hashes=source_labels["reserved_template_hashes"],
     )
-
-    sft_path = output_dir / "sft_train.jsonl"
-    dpo_path = output_dir / "dpo_pairs.jsonl"
-    artifact_path = output_dir / "brain_artifact.json"
-    manifest_path = output_dir / "dataset_manifest.json"
-
-    sft_count = 0
-    dpo_count = 0
-    with sft_path.open("w", encoding="utf-8") as sft_f, dpo_path.open(
-        "w", encoding="utf-8"
-    ) as dpo_f:
-        for row in records:
-            pair = convert_row_to_bard_sr_training_pair(
-                row,
-                fleet=fleet,
-                artifact=artifact,
-            )
-            if pair is None:
-                continue
-            sft_rec, dpo_rec = pair
-            sft_f.write(json.dumps(sft_rec) + "\n")
-            dpo_f.write(json.dumps(dpo_rec) + "\n")
-            sft_count += 1
-            dpo_count += 1
-
-    artifact = artifact.model_copy(
-        update={
-            "sft_pairs_count": sft_count,
-            "dpo_pairs_count": dpo_count,
+    exports, stats, split_map = {}, {}, {}
+    for split, rows in partitions.items():
+        if source_labels["objective"] == "routing":
+            sft, dpo, skipped = routing_examples(rows)
+        else:
+            sft = [
+                {
+                    "messages": [
+                        {"role": "system", "content": DECOMPOSITION_SYSTEM_PROMPT},
+                        {"role": "user", "content": canonical({"request": r["prompt"]})},
+                        {"role": "assistant", "content": canonical({"subtasks": r["subtasks"]})},
+                    ]
+                }
+                for r in rows
+            ]
+            dpo, skipped = [], {}
+        if not sft:
+            raise ValueError(f"No eligible SFT examples in {split}; inspect scores/panel coverage")
+        exports[f"sft_{split}.jsonl"] = sft
+        exports[f"dpo_{split}.jsonl"] = dpo
+        stats[split] = {
+            "records": len(rows),
+            "groups": len({r["group_id"] for r in rows}),
+            "sft_examples": len(sft),
+            "dpo_pairs": len(dpo),
+            "skipped": skipped,
         }
-    )
-    artifact_path.write_text(
-        json.dumps(artifact.model_dump(), indent=2, sort_keys=True), encoding="utf-8"
-    )
-
+        for row in rows:
+            split_map[row["group_id"]] = split
     manifest = {
-        "dataset_version": "computeflow-opensource-imported-v1",
+        "dataset_version": PIPELINE_VERSION,
+        "objective": source_labels["objective"],
+        "seed": seed,
         "sources": source_labels,
-        "imported_raw_rows": len(records),
-        "sft_examples": sft_count,
-        "dpo_preference_pairs": dpo_count,
-        "brain_artifact_sha256": artifact.sha256,
-        "empirical_cells_count": len(artifact.cells),
+        "selection_rule": "binary quality first, then known observed cost; DPO strict Pareto",
+        "scope": "historical action selection; no runtime quality or rescue calibration",
+        "splits": stats,
+        "split_map": split_map,
+        "input_missingness": {
+            key: sum(r.get(key) is None for r in records)
+            for key in ("correct", "cost_usd", "input_tokens", "output_tokens", "latency_ms")
+        }
+        if source_labels["objective"] == "routing"
+        else {},
+        "input_records_sha256": digest(records),
+        "files": {},
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    temp = Path(tempfile.mkdtemp(prefix=".brain-export-", dir=output_dir.parent))
+    try:
+        for name, rows in exports.items():
+            file = temp / name
+            file.write_text("".join(canonical(r) + "\n" for r in rows))
+            manifest["files"][name] = file_sha256(file)
+        (temp / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        # Refuse replacing a concurrently created directory as well.
+        output_dir.mkdir()
+        for file in temp.iterdir():
+            file.rename(output_dir / file.name)
+    finally:
+        shutil.rmtree(temp)
     return manifest
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Import open-source datasets (RouterBench, LLMRouterBench, TaskBench, GSM8K) for ComputeFlow Local Brain training."
-    )
-    parser.add_argument(
-        "--hf-dataset",
-        action="append",
-        default=[],
-        help="HuggingFace dataset ID to import (e.g., withmartian/routerbench, NPULH/LLMRouterBench, microsoft/TaskBench)",
-    )
-    parser.add_argument(
-        "--input-file",
-        action="append",
-        type=Path,
-        default=[],
-        help="Local open-source dataset file (.json, .jsonl, .csv, .parquet) to import",
-    )
-    parser.add_argument(
-        "--split",
-        type=str,
-        default="train",
-        help="HuggingFace split to load (default: train)",
-    )
-    parser.add_argument(
-        "--max-rows",
-        type=int,
-        default=None,
-        help="Optional cap on imported rows per dataset source",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("experiments/datasets/imported-brain-data"),
-        help="Output directory for prepared SFT/DPO JSONL and calibrated brain_artifact.json",
-    )
-    parser.add_argument(
-        "--list-recommended",
-        action="store_true",
-        help="List recommended 50K+ open-source datasets and exit",
-    )
-    args = parser.parse_args(argv)
+def verify_training_receipt(root: Path) -> dict:
+    """Verify a completed local adapter before loading; no base-model fallback."""
+    receipt = json.loads((root / "training_receipt.json").read_text())
+    if receipt.get("status") != "completed":
+        raise ValueError("Training did not complete")
+    adapter = receipt.get("adapter_dir")
+    if adapter not in {"sft_lora_adapter", "dpo_lora_adapter"}:
+        raise ValueError("Unknown adapter directory")
+    source = receipt.get("model_source", {})
+    required_text(source.get("model_id"), "model_id")
+    if not re.fullmatch(r"[a-f0-9]{40}", source.get("revision", "")):
+        raise ValueError("Invalid trained base revision")
+    hashes = receipt.get("artifact_hashes", {})
+    required = {f"{adapter}/adapter_config.json", f"{adapter}/adapter_model.safetensors"}
+    if not required.issubset(hashes):
+        raise ValueError("Missing adapter artifact hashes")
+    for name, expected in hashes.items():
+        file = root / name
+        if root.resolve() not in file.resolve().parents or file.is_symlink():
+            raise ValueError("Invalid artifact path")
+        if file_sha256(file) != expected:
+            raise ValueError("Trained artifact SHA-256 mismatch")
+    return receipt
 
+
+# Fail explicitly instead of silently training/calibrating from the previous invented labels.
+def extract_empirical_outcomes_from_row(row: dict) -> list[dict]:
+    action = action_identity(row)
+    return [
+        {
+            **action,
+            "correct": number(row.get("correct"), "correct", binary=True),
+            "rescue_gain": None,
+            "harm": None,
+            "step_verified": None,
+        }
+    ]
+
+
+def fit_brain_artifact_from_records(*args, **kwargs):
+    raise ValueError(
+        "Tier-only runtime calibration is unsupported; use exact-action training exports"
+    )
+
+
+def convert_row_to_bard_sr_training_pair(*args, **kwargs):
+    raise ValueError("Heuristic preference synthesis removed; use measured routing_examples")
+
+
+def import_opensource_datasets(*args, **kwargs):
+    raise ValueError("Unpinned direct import removed; use import_source_manifest")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-manifest", type=Path)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--list-recommended", action="store_true")
+    args = parser.parse_args(argv)
     if args.list_recommended:
         print(json.dumps(RECOMMENDED_OPENSOURCE_DATASETS, indent=2))
         return 0
-
-    if not args.hf_dataset and not args.input_file:
-        parser.error(
-            "Provide at least one --hf-dataset <id> or --input-file <path> (or pass --list-recommended)."
-        )
-
-    records, sources = import_opensource_datasets(
-        hf_datasets=args.hf_dataset,
-        local_files=args.input_file,
-        hf_split=args.split,
-        max_rows_per_source=args.max_rows,
+    if not args.source_manifest or not args.output_dir:
+        parser.error("--source-manifest and a new --output-dir are required")
+    records, sources = import_source_manifest(args.source_manifest)
+    manifest = prepare_imported_dataset_for_training(
+        records, sources, args.output_dir, seed=args.seed
     )
-    manifest = prepare_imported_dataset_for_training(records, sources, args.output_dir)
-    print(json.dumps(manifest, indent=2))
+    print(json.dumps(manifest["splits"], indent=2))
     return 0
 
 

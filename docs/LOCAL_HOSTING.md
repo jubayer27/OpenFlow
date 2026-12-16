@@ -1,132 +1,73 @@
-# Self-host ComputeFlow locally
+# Run OpenFlow on your computer
 
-## First-release target
+OpenFlow is a single-user workspace. The dashboard, API, conversation database, and credential vault run on your computer. Connect a local model, an API with a free quota, or a paid API account.
 
-ComputeFlow's first product target is a repository users can download, run on
-their own computer or private server, and connect to multiple online LLM
-provider accounts. It is a **single-user, self-hosted application**: each
-installation has its own database, provider credentials, traces, and settings.
-Hosted accounts, shared workspaces, tenant roles, and a public hosted service
-are not required for this target.
+## Install and start
 
-## Requirements and startup
+Use macOS or Linux, including a Linux environment under WSL. The launcher uses Python 3.12+, uv, and Node.js 24 LTS or a compatible newer LTS with npm. The current install was exercised on macOS. For WSL, run local inference runtimes where their loopback API is reachable from the same Linux environment.
 
-Install Python 3.12+, `uv`, Node.js 24/npm (the CI target), and Git. The repository
-is currently private; cloning requires an account granted access. Alternatively,
-extract the supplied source release and run the install commands in its directory.
-Clone the repository and
-install its locked dependencies:
+From the OpenFlow source directory:
 
 ```sh
-git clone https://github.com/jubayer27/OpenFlow.git
-cd OpenFlow
-uv sync --all-groups
-npm ci
+./openflow --install
 ```
 
-Start the API in one terminal:
+This installs dependencies from the repository locks, builds the dashboard, and opens the workspace at `http://127.0.0.1:3000`. On later starts, run `./openflow`. Press Ctrl+C in the terminal to stop both services. After updating source, run with `--build` to regenerate the dashboard. Use `--no-browser` when the browser cannot open automatically.
+
+For alternate ports or a private data directory on a local drive:
 
 ```sh
-uv run python main.py
+./openflow --data-dir "$HOME/OpenFlow data" --port 13000 --api-port 18000
 ```
 
-Start the dashboard in a second terminal:
+The launcher creates a new data directory with owner-only permissions and holds a lock while it uses that database. For a fresh install, the default is `~/Library/Application Support/OpenFlow` on macOS and `$XDG_DATA_HOME/OpenFlow` or `~/.local/share/OpenFlow` on Linux. The launcher keeps using an existing project-local `computeflow.db` and `.computeflow/provider.key` if present. To use explicit SQLite and vault environment settings, set both `COMPUTEFLOW_DATABASE_URL` and `COMPUTEFLOW_VAULT_PATH` and omit `--data-dir`.
+
+## Set up your models
+
+The first visit opens **Quick setup**, which covers local models, an optional cloud provider and a monthly Chat limit. Reopen it from **Settings**. The details below explain each choice.
+
+1. **Start on your computer.** Run Ollama or LM Studio with a downloaded model. Quick setup and **Connections** list the models they find, and you choose which to connect. Discovery checks metadata and does not send prompts. Inference stays local when the runtime itself serves a downloaded model locally. Ollama cloud-tagged models are excluded from local discovery and registration. For offline use, disable Ollama's cloud features and use local endpoints you control. [Ollama local-only setup](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+2. **Add a cloud account.** Under **Connections**, choose OpenAI API, Google Gemini, Anthropic, OpenRouter, Groq, NVIDIA NIM, or an administrator-approved custom endpoint. Use an API key for the provider project you intend to use. OpenAI here uses the Chat Completions API. Paste the key, choose a model from the list, then confirm its limits and the rates that apply to your API project. Use **Manual setup** for several models, cache prices or a custom endpoint. **Test connection** checks advertised model IDs without running inference. [OpenAI API reference](https://developers.openai.com/api/reference/resources/chat) · [Gemini API billing](https://ai.google.dev/gemini-api/docs/billing)
+3. **Choose the scope for the turn.** **On this computer** keeps OpenFlow dispatches inside configured local runtimes. **Local and free APIs** also allows enabled models with both configured input and output prices at zero. Confirm your account's free API quota and billing behavior before selecting it. **Local and cloud APIs** permits the mixed pool and requires a positive USD cap. Credentials are saved separately from chat content. [OpenAI account billing](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)
+4. **Choose the policy.** **Daily · One call** selects by estimated reservation cost among feasible models and requests lower reasoning overhead from Ollama. **Verify & adapt** can make a second call when the policy allows it and the remaining budget fits. **Higher tier first** uses your assigned tiers. See the model and usage receipt under each reply.
+
+Paid API usage follows the account tied to the key, including applicable credits or free allowances. ChatGPT and Gemini consumer app plans use separate API billing arrangements. OpenFlow applies the entered rates to its per-turn reservations. A provider may charge a timeout or bill past a reservation. OpenFlow keeps uncertain usage unresolved and stops further dispatch for that turn. It shows provider-reported amounts, estimates, and unresolved turns separately.
+
+## Work on a saved task
+
+Open **Tasks**, describe what you want done, and choose a model routing option. Open **Saved tasks** to pick up an earlier conversation. For an existing project, start with `./openflow --workspace-dir "/path/to/project"` and choose the files the task needs from **Workspace files**. The picker can attach source and plain text, extract text from Word `.docx` files, or send an image to a compatible vision model. Choose an existing text or source file under **File to edit** when you want a direct edit. Review the proposed diff and select **Apply this edit**. If the file changes after the proposal, run the task again. Each edit covers one file.
+
+- **On this device** is the default. OpenFlow sends the task and selected files only to configured local models.
+- **Local and zero-price APIs** uses configured zero rates. Confirm the provider account's quota and billing terms. **Local and paid APIs** requires a positive per-run cap. Both routes can send the current description and a limited amount of earlier cloud-eligible text. They require approval to send current file excerpts or images. A task's local-only and file-based exchanges stay out of later cloud prompts.
+- **Cloud plan, local work** uses the USD cap for one short planning call. The planner receives the current task description. The local worker can use selected files, recent exchanges, and the plan.
+
+Check the receipt next to each result for the model, tokens, and cost basis. **Spending** on Home shows provider-reported amounts, configured-price estimates, and results with unresolved usage. The dashboard excludes demo values from those figures. Local inference uses device resources even when the API cost is zero.
+
+## Return a structured function sample
+
+API clients that use `POST /v1/workflows` can request a structured function sample. Set `function_sample_bundle` to the function name. Optionally supply `function_sample_metadata` with the string fields `service`, `owner`, and `version` when those values are already available. The runner uses the caller's fields directly, validates the integer sample output, and serializes the complete JSON locally. This option is exposed through the workflow API.
+
+## Keep and move local data
+
+Each data directory holds a SQLite database and its matching vault key. The database contains conversation content and request receipts. OpenFlow encrypts provider credentials with the vault key. If you lose that key, saved credentials cannot be recovered. Use storage protected by your device's account and disk encryption. Keep both files together when moving the installation.
+
+With the launcher stopped, create and restore the paired backup using the actual SQLite and vault paths:
 
 ```sh
-npm run dev:dashboard
+.venv/bin/python -m computeflow.backup create "$HOME/OpenFlow-backup" \
+  --database "$HOME/OpenFlow data/computeflow.db" \
+  --vault "$HOME/OpenFlow data/provider.key" --services-stopped
+.venv/bin/python -m computeflow.backup restore "$HOME/OpenFlow restored" \
+  --source "$HOME/OpenFlow-backup" --services-stopped
+./openflow --data-dir "$HOME/OpenFlow restored"
 ```
 
-Open `http://127.0.0.1:3000`. The default local database is
-`computeflow.db`; the local API is at `http://127.0.0.1:8000`. Both services
-bind to loopback by default. See the root README for tests and migration
-guidance.
+Use new destination directories. The backup includes the key in an owner-only folder. Keep that folder on private encrypted storage. Delete conversation content from **History and privacy** in Chat. Accounting and retry protection remain, and older backups may still contain previous content.
 
-## Connect more than one provider
+## Use the file companion
 
-In **Providers**, add a separate connection for each provider account/key.
-You can add multiple models to a connection and multiple connections to the
-same installation. The initial built-in presets are OpenRouter and Groq; custom
-OpenAI-compatible HTTPS endpoints require the host administrator to add their
-host to `COMPUTEFLOW_PROVIDER_HOSTS` before they can be saved.
+In Chat, switch **Chat experience** to **Local PC Companion**. The launcher creates an empty private Workspace folder beside the vault. Use `./openflow --workspace-dir "/path/to/a/project"` to make an existing local project folder available. The companion asks before reading selected files or creating an output by default. Approved output files go into `workspace-output/`. If a file of that name already exists, choose a new filename. When using the companion's cloud-capable modes, approved context may be sent to a configured provider.
 
-For each connection:
+## Local release boundary
 
-1. Enter its provider API key in the password field and define exact model IDs.
-2. Enter the model limits and price source/date used for local estimates.
-   These are user-supplied values, not verified capabilities or guaranteed
-   invoice prices.
-3. Save without making an inference request. Optionally use **Check metadata
-   access**; this checks model-list access only.
-4. Select enabled models in **Live Router**, preview the plan, set a finite
-   cost cap, and explicitly authorize a live request.
-
-Provider keys are encrypted by the local API and never returned to the
-dashboard. The app does not need provider keys in the Git repository, a
-dashboard `.env` file, or a browser bundle. Never commit keys, `.env` files, or
-the vault key.
-
-## Local data and backups
-
-For the default SQLite installation, stop both servers, then create a paired
-snapshot into a new directory (its parent must already exist):
-
-```sh
-uv run python -m computeflow.backup create "$HOME/computeflow.cfbackup" --services-stopped
-```
-
-This creates an owner-only directory with a SQLite snapshot, the vault key,
-and checksums. It verifies database integrity and decryptability of every stored
-provider credential without displaying credentials or sending provider requests.
-The directory contains the master key and is **not encrypted as a bundle**; store
-it on private encrypted storage. `--services-stopped` is an operator assertion,
-not automatic process detection. Stop services to prevent key rotation during
-the paired snapshot. An existing destination is never overwritten.
-
-Restore to a new directory, leaving the original installation untouched:
-
-```sh
-uv run python -m computeflow.backup restore "$HOME/computeflow-restored" \
-  --source "$HOME/computeflow.cfbackup" --services-stopped
-export COMPUTEFLOW_DATABASE_URL="sqlite:///$HOME/computeflow-restored/computeflow.db"
-export COMPUTEFLOW_VAULT_PATH="$HOME/computeflow-restored/provider.key"
-uv run python main.py
-```
-
-Use the dashboard to check provider connections and saved requests after restore.
-Do not execute a live smoke without setting a cost cap. If a vault key is supplied
-through `COMPUTEFLOW_VAULT_KEY`, creation backs up that supplied key; unset that
-variable before relying on the restored key file. For custom SQLite paths, pass
-`--database` explicitly; this command does not resolve `COMPUTEFLOW_DATABASE_URL`.
-For PostgreSQL, use database-native backups and preserve the vault separately;
-this SQLite command does not provide PostgreSQL recovery verification.
-
-Requests, traces, model snapshots, and encrypted credentials are stored by the
-local installation. The encryption master key defaults to
-`.computeflow/provider.key`; losing it makes saved provider credentials
-unreadable. Back up the database and vault key together, keep both private, and
-test restoring them before relying on a backup. If `COMPUTEFLOW_VAULT_KEY` is
-injected from a secret manager, back up that secret under the operator's normal
-secret-management policy instead. Do not put the master key in the same public
-repository or share it with users of other installations.
-
-Ordinary execution traces retain prompt hashes rather than raw inputs, but saved answers can contain prompt fragments. Chat conversations intentionally retain raw messages and exact bounded context locally until content deletion; accounting and retry records remain. A live request sends its prompt to
-the selected external provider. Review provider retention terms and local
-backups accordingly.
-
-## Network boundary
-
-Use the app on the same machine with its loopback defaults. It is not currently
-hardened for exposure to a LAN or the public internet and has no user accounts,
-tenant isolation, or production deployment controls. Do not change bind hosts
-or proxy the services to remote users until authentication, network controls,
-retention, and deployment security have been separately implemented and
-reviewed. Provider credentials are used for outbound HTTPS calls only after a
-live request or an explicitly requested metadata check.
-
-## Current limitations
-
-Live provider model IDs, capability limits, and prices must be entered by the
-operator and are not independently verified. Each live call requires a finite
-best-effort cost cap; this is not a guaranteed provider billing ceiling.
-OpenRouter/Groq and compatible APIs currently use a buffered text-completion
-subset. Buffered native-role chat and local conversation history are available at `/chat`. Token streaming, broader retention controls, hosted accounts and multi-user workspaces remain future work. See `research-review/PRETEST_HANDOFF_2026-11-04.md` for testing gates.
+The launcher binds both services to loopback and shares an API credential with the dashboard proxy. It serves one local user and does not start a public endpoint. Use the matching browser on the same machine. Collect startup output from the terminal if either service fails. Paid provider access depends on provider availability, key permissions, and regional account eligibility. Live paid invoice matching, broad platform acceptance, and measured savings or usability remain separate release checks.

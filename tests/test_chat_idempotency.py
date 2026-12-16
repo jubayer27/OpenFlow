@@ -107,7 +107,9 @@ def test_completed_result_replays_if_response_write_was_interrupted(client):
 
 
 def test_invalid_input_does_not_consume_key(client):
-    invalid = client.post('/v1/chat/completions', json={**BODY, 'stream': True}, headers=HEADERS)
+    invalid = client.post(
+        '/v1/chat/completions', json={**BODY, 'temperature': 0.5}, headers=HEADERS
+    )
     assert invalid.status_code == 422
     assert client.post('/v1/chat/completions', json=BODY, headers=HEADERS).status_code == 200
     assert client.post('/v1/chat/completions', json=BODY,

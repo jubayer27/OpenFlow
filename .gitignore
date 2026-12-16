@@ -1,4 +1,5 @@
 .venv/
+.venv-langgraph/
 .idea/
 __pycache__/
 .pytest_cache/
@@ -25,3 +26,34 @@ artifacts/
 pytest-of-*/
 *.cfbackup/
 releases/
+
+experiments/models/*
+!experiments/models/cf146-fanout-r1/
+experiments/models/cf146-fanout-r1/*
+!experiments/models/cf146-fanout-r1/cf146_audit_index_r1.json
+!experiments/models/cf146-fanout-r1/cf146_controlled_r1.json
+!experiments/models/cf146-fanout-r1/cf146_local_model_pilot_r1.json
+!experiments/models/cf149-bundle-r1/
+experiments/models/cf149-bundle-r1/*
+!experiments/models/cf149-bundle-r1/cf149_bundle_r1_report.json
+!experiments/models/cf149-bundle-r1/structured_bundle_frozen.py.txt
+!experiments/models/cf150-typed-bundle-r1/
+experiments/models/cf150-typed-bundle-r1/*
+!experiments/models/cf150-typed-bundle-r1/cf150_typed_bundle_r1_report.json
+!experiments/models/cf153-finqa-r1/
+experiments/models/cf153-finqa-r1/*
+!experiments/models/cf153-finqa-r1/dev_receipt.json
+!experiments/models/cf153-finqa-r1/test_receipt.json
+
+# Reversible local cleanup storage (never commit private test fixtures).
+.local-archive/
+
+# Local files that do not belong in the repository
+.DS_Store
+.vscode/
+.*.openflow.lock
+.ipynb_checkpoints/
+tmp/
+*.bak-*
+apps/dashboard/test-results/
+*.tsbuildinfo

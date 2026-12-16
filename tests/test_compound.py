@@ -10,7 +10,6 @@ from computeflow.contracts import ComputeBudget, ExecuteRequest, RequestStatus
 from computeflow.controller import execute
 from computeflow.dag import compile_workflow_dag
 from computeflow.micro_router import (
-    build_step_structured_prompt,
     decide_micro_route,
     selective_step_verified_synthesis,
 )
@@ -33,8 +32,8 @@ from computeflow.verifiers import extract_verified_prefix_steps, verify_step_str
 
 
 def test_safe_eval_arithmetic_and_equation_audit():
-    assert safe_eval_arithmetic("12 * 4 + 2") == Decimal("50")
-    assert safe_eval_arithmetic("(100 - 25) / 3") == Decimal("25")
+    assert safe_eval_arithmetic("12 * 4 + 2") == Decimal(50)
+    assert safe_eval_arithmetic("(100 - 25) / 3") == Decimal(25)
     assert safe_eval_arithmetic("__import__('os')") is None
 
     total_eqs, mismatches = audit_step_equations(
@@ -58,7 +57,7 @@ def test_synthesize_and_normalize_repairs_format_and_percent_ambiguity():
         expected_format="text",
         task_family="math",
     )
-    assert strict_numeric_parse(repaired) == Decimal("7")
+    assert strict_numeric_parse(repaired) == Decimal(7)
 
     # Percentage vs decimal ambiguity when prompt asks for percentage
     pct_repaired = synthesize_and_normalize(
@@ -67,7 +66,7 @@ def test_synthesize_and_normalize_repairs_format_and_percent_ambiguity():
         expected_format="text",
         task_family="math",
     )
-    assert strict_numeric_parse(pct_repaired) == Decimal("16")
+    assert strict_numeric_parse(pct_repaired) == Decimal(16)
 
     # JSON markdown fence extraction
     json_repaired = synthesize_and_normalize(
@@ -138,7 +137,7 @@ def test_selective_step_verified_synthesis_zero_harm_guarantee():
     )
     assert idx == 0
     assert reason == "retained_initial_step_verified_rejected_unverified_escalation"
-    assert strict_numeric_parse(synth_ans) == Decimal("50")
+    assert strict_numeric_parse(synth_ans) == Decimal(50)
 
 
 def test_compile_workflow_dag_and_micro_route_decision(tmp_path: Path):

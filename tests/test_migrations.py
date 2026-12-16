@@ -17,9 +17,25 @@ def test_initial_migration_creates_empty_development_database(tmp_path, monkeypa
         "provider_connections",
         "chat_idempotency",
         "conversations",
+        "allowance_settings",
+        "allowance_scopes",
+        "allowance_reservations",
     }.issubset(set(inspect(engine).get_table_names()))
+    assert {
+        "tool_calls",
+        "held_latency_ms",
+    }.issubset({col["name"] for col in inspect(engine).get_columns("budget_ledgers")})
+    assert {
+        "settled_tokens",
+        "settled_micro_usd",
+        "reserved_latency_ms",
+    }.issubset({col["name"] for col in inspect(engine).get_columns("budget_reservations")})
+    assert any(
+        index["column_names"] == ["request_id", "state"]
+        for index in inspect(engine).get_indexes("budget_reservations")
+    )
     with engine.connect() as connection:
         assert (
             connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0004"
+            == "0008"
         )

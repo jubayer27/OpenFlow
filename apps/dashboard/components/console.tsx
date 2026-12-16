@@ -4,45 +4,50 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Activity, ArrowRight, ArrowUpRight, Beaker, Box, Check, ChevronRight, CircleDot,
-  Clock3, Coins, FileCheck2, FlaskConical, GitBranch, LayoutDashboard, List,
-  Menu, Moon, Network, Play, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal,
+  ArrowRight, ArrowUpRight, Beaker, Box, Check, ChevronRight, CircleDot, Copy,
+  FileCheck2, FlaskConical, GitBranch, LayoutDashboard, List,
+  FolderOpen, Menu, MessageSquare, Moon, Network, Play, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal,
   Sparkles, Square, Sun, Terminal, Workflow, Zap,
 } from "lucide-react";
-import { api, isTerminal, Model, Plan, Policy, PolicyConfig, RequestRecord, Result, shortId, TraceEvent, usd } from "../lib/api";
+import { api, type Provider, costLabel, isTerminal, Model, Plan, Policy, PolicyConfig, RequestRecord, Result, shortId, TraceEvent, usd } from "../lib/api";
 import ProviderConnections from "./providers";
 import ProviderGraph from "./provider-graph";
 import PairedGain from "./paired-gain";
 import Chat from "./chat";
+import CompoundWorkflow from "./compound-workflow";
+import LocalCompanion from "./local-companion";
+import Setup, { SETUP_KEY } from "./setup";
+import { LimitSettings } from "./allowance-meter";
+import TaskWorkspace, { type TaskSummary } from "./task-workspace";
 
 const navigation = [
-  { section: "WORKSPACE", items: [
-    { path: "", label: "Overview", icon: LayoutDashboard },
-    { path: "chat", label: "Chat", icon: Sparkles },
-    { path: "playground", label: "Live Router", icon: Zap },
-    { path: "requests", label: "Requests", icon: List },
-  ] },
-  { section: "ORCHESTRATION", items: [
-    { path: "provider-graph", label: "API Connection Graph", icon: Network },
-    { path: "providers", label: "Providers", icon: Network },
-    { path: "models", label: "Models", icon: Box },
-    { path: "policies", label: "Routing Policies", icon: GitBranch },
-  ] },
-  { section: "RESEARCH", items: [
-    { path: "budget-lab", label: "Budget Lab", icon: SlidersHorizontal },
-    { path: "paired-gain", label: "Rescue & Harm", icon: GitBranch },
-    { path: "experiments", label: "Experiments", icon: FlaskConical },
-    { path: "evidence", label: "Paper Evidence", icon: FileCheck2 },
-    { path: "settings", label: "Settings", icon: Settings2 },
-  ] },
+  { path: "", label: "Home", icon: LayoutDashboard },
+  { path: "chat", label: "Chat", icon: MessageSquare },
+  { path: "playground", label: "Tasks", icon: Play },
+  { path: "agent", label: "Agent", icon: Terminal },
+  { path: "requests", label: "Results", icon: List },
+  { path: "providers", label: "Connections", icon: Network },
+];
+const advancedNavigation = [
+  { path: "workflow", label: "Compound workflow", icon: Workflow },
+  { path: "models", label: "Models", icon: Box },
+  { path: "provider-graph", label: "Connection map", icon: Network },
+  { path: "policies", label: "Routing rules", icon: GitBranch },
+  { path: "budget-lab", label: "Budget Lab", icon: SlidersHorizontal },
+  { path: "paired-gain", label: "Rescue & Harm", icon: GitBranch },
+  { path: "experiments", label: "Experiments", icon: FlaskConical },
+  { path: "evidence", label: "Paper evidence", icon: FileCheck2 },
 ];
 const titles: Record<string, [string, string]> = {
-  "": ["Overview", "Your inference workspace, at a glance."],
-  chat: ["Chat", "Budgeted conversations with saved context and usage receipts."],
-  playground: ["Live Router", "Watch a request become a budget-aware execution plan."],
-  requests: ["Requests", "Inspect outcomes, resource usage, and every routing decision."],
+  "": ["Home", "A simple place to work with your models."],
+  setup: ["Quick setup", "Connect a model and set a limit. It takes about two minutes."],
+  agent: ["Agent", "Explore a local project and review every change before it is made."],
+  workflow: ["Compound workflow", "Split one complex task into parallel steps within a shared budget."],
+  chat: ["Chat", ""],
+  playground: ["Tasks", "Pick up previous work, use workspace files, or review an edit."],
+  requests: ["Results", "Your saved answers, model choices, and usage."],
   "provider-graph": ["API Connection Graph", "Visualize connected providers, their models, and routing configuration."],
-  providers: ["Providers", "Manage the inference paths available to your controller."],
+  providers: ["Connections", "The models OpenFlow can use."],
   models: ["Model Catalog", "Capabilities and frozen prices in the active model pool."],
   policies: ["Routing Policies", "Version the rules that decide when to spend more compute."],
   "budget-lab": ["Budget Lab", "Run the same task under three explicit resource envelopes."],
@@ -50,7 +55,7 @@ const titles: Record<string, [string, string]> = {
   experiments: ["Experiments", "Compare policies through the same accounting harness."],
   evidence: ["Paper Evidence", "Connect research claims to reproducible observations."],
   traces: ["Trace Viewer", "The persisted event sequence is the authoritative execution timeline."],
-  settings: ["Workspace Settings", "Local API access, data handling, and research boundaries."],
+  settings: ["Settings", "Setup, spending limit, and how your data is handled."],
 };
 
 function useRemote<T>(path: string, interval = 0) {
@@ -86,51 +91,120 @@ function Export({ value, name }: { value: unknown; name: string }) {
 
 export default function Console({ route }: { route: string[] }) {
   const page = route[0] || "";
+  const taskId = /^task-[a-f0-9]{31}$/.test(route[1] ?? "") ? route[1] : undefined;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [light, setLight] = useState(false);
+  useEffect(() => {
+    try { setLight(localStorage.getItem("openflow-theme") === "light"); } catch { /* Use dark coding theme by default. */ }
+  }, []);
+  function toggleTheme() {
+    const next = !light; setLight(next);
+    try { localStorage.setItem("openflow-theme", next ? "light" : "dark"); } catch { /* Theme still works for this visit. */ }
+  }
+  const advancedPage = advancedNavigation.some(item => item.path === page);
+  function navigationLink(item: typeof navigation[number]) {
+    return <Link key={item.path} href={`/${item.path}`} aria-current={page === item.path ? "page" : undefined} onClick={() => setMobileOpen(false)} className={`nav-item ${page === item.path ? "active" : ""}`}><item.icon size={18} /><span>{item.label}</span>{page === item.path && <span className="active-dot" />}</Link>;
+  }
   const health = useRemote<{ status: string }>("/health/ready", 10000);
   const [title, subtitle] = titles[page] || ["Page not found", "Choose a workspace page from the sidebar."];
-  return <div className={`console ${light ? "light" : ""}`}>
+  return <div className={`console page-${page || "home"} ${light ? "light" : ""}`}><a className="skip-link" href="#main-content">Skip to content</a>
     <aside className={`sidebar ${mobileOpen ? "open" : ""}`}>
-      <Link href="/" className="brand"><span className="brand-mark"><Workflow size={23} /></span><span>ComputeFlow<small>RESEARCH CONSOLE</small></span></Link>
-      <div className="workspace"><span className="workspace-avatar">J</span><div>Research workspace<small>Local development</small></div><Badge>v0.2</Badge></div>
-      <nav aria-label="Main navigation">{navigation.map(group => <div className="nav-group" key={group.section}><div className="nav-label">{group.section}</div>{group.items.map(item => <Link key={item.path} href={`/${item.path}`} onClick={() => setMobileOpen(false)} className={`nav-item ${page === item.path ? "active" : ""}`}><item.icon size={18} /><span>{item.label}</span>{page === item.path && <span className="active-dot" />}</Link>)}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="local-status"><span className={`dot ${health.error ? "offline" : ""}`} /><span>{health.error ? "API disconnected" : health.loading ? "Connecting…" : "Local API connected"}</span></div><a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">API documentation <ArrowUpRight size={14} /></a></div>
+      <Link href="/" className="brand"><span className="brand-mark"><Workflow size={23} /></span><span>OpenFlow</span></Link>
+      <nav aria-label="Main navigation">
+        <div className="nav-group">{navigation.map(navigationLink)}</div>
+        <details className="research-navigation" open={advancedPage || undefined}><summary><FlaskConical size={17} />Advanced<ChevronRight size={14} /></summary><div className="nav-group">{advancedNavigation.map(navigationLink)}</div></details>
+        <div className="nav-group">{navigationLink({ path: "settings", label: "Settings", icon: Settings2 })}</div>
+      </nav>
+      <div className="sidebar-bottom"><div className="local-status"><span className={`dot ${health.error ? "offline" : ""}`} /><span>{health.error ? "OpenFlow is not responding" : health.loading ? "Connecting…" : "Running on this computer"}</span></div></div>
     </aside>
     {mobileOpen && <button className="scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
     <div className="main-shell">
-      <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-only" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={20} /></button><span>Workspace</span><ChevronRight size={13} /><strong>{title}</strong></div><div className="topbar-right"><Badge tone="warning"><FlaskConical size={12} /> Local workspace</Badge><button className="icon-button" aria-label={light ? "Use dark theme" : "Use light theme"} onClick={() => setLight(!light)}>{light ? <Moon size={17} /> : <Sun size={17} />}</button><span className="avatar">JI</span></div></header>
-      <main><div className="page-heading"><div><div className="eyebrow">COMPUTEFLOW / {page === "" ? "WORKSPACE" : "RESEARCH & ORCHESTRATION"}</div><h1>{route.length > 1 && page === "requests" ? "Request Inspector" : title}</h1><p>{subtitle}</p></div>{page === "" && <Link className="button primary" href="/playground"><Play size={15} /> Run a request</Link>}</div>
+      <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-only" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={20} /></button><span>Workspace</span><ChevronRight size={13} /><strong>{title}</strong></div><div className="topbar-right"><button className="icon-button" aria-label={light ? "Use dark theme" : "Use light theme"} onClick={toggleTheme}>{light ? <Moon size={17} /> : <Sun size={17} />}</button></div></header>
+      <main id="main-content">{page !== "" && <div className="page-heading"><div><h1>{route.length > 1 && page === "requests" ? "Request Inspector" : title}</h1>{subtitle && <p>{subtitle}</p>}</div></div>}
         <Notice error={health.error} />
-        {page === "" ? <Overview /> : page === "playground" ? <Playground /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "provider-graph" ? <ProviderGraph /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "chat" ? <Chat /> : page === "paired-gain" ? <PairedGain /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
-        <footer><span>ComputeFlow · Budget-constrained runtime replanning</span><span>Execution mode shown per request · Quality not externally evaluated</span></footer>
+        {page === "" ? <Overview /> : page === "setup" ? <Setup /> : page === "agent" ? <LocalCompanion /> : page === "workflow" ? <CompoundWorkflow /> : page === "playground" ? route[1] === "advanced" ? <Playground /> : <TaskWorkspace key={route[1] ?? "new"} initialTaskId={taskId} demo={route[1] === "demo"} /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "provider-graph" ? <ProviderGraph /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "chat" ? <Chat /> : page === "paired-gain" ? <PairedGain /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
+        <footer><span>AI answers can be wrong. Check important results.</span></footer>
       </main>
     </div>
   </div>;
 }
 
-type OverviewData = { request_count: number; completed: number; known_cost_micro_usd: number;
-  synthetic: boolean; unknown_usage_count: number; p95_latency_ms: number | null; replanned_requests: number; violation_count: number };
+type CostBucket = "provider_reported" | "price_estimated";
+type OverviewData = { live_usage: {
+  request_count: Record<CostBucket | "unresolved", number>;
+  cost_micro_usd: Record<CostBucket, number>;
+} };
+
+type AllowanceSummary = { month: { cap_micro_usd: number; spent_micro_usd: number; remaining_micro_usd: number } | null };
+
 function Overview() {
-  const overview = useRemote<OverviewData>("/v1/overview", 5000);
-  const requests = useRemote<{ requests: RequestRecord[] }>("/v1/requests?limit=8", 5000);
-  const data = overview.data;
+  const router = useRouter();
+  const overview = useRemote<OverviewData>("/v1/overview");
+  const saved = useRemote<{ conversations: TaskSummary[] }>("/v1/conversations?kind=task");
+  const connections = useRemote<{ providers: Provider[] }>("/v1/providers");
+  const allowance = useRemote<AllowanceSummary>("/v1/allowance");
+  const usage = overview.data?.live_usage;
+  const tasks = saved.data?.conversations.filter(task => task.turn_count > 0).slice(0, 5) ?? [];
+  const live = connections.data?.providers.filter(p => !p.synthetic && p.enabled) ?? [];
+  const localModels = live.filter(p => p.local).reduce((n, p) => n + p.models.length, 0);
+  const cloudNames = live.filter(p => !p.local).map(p => p.name);
+  const month = allowance.data?.month;
+  // First run only: no saved connection of any kind, and setup was never finished or skipped.
+  const neverConnected = connections.data?.providers.every(p => p.synthetic) ?? false;
+  useEffect(() => {
+    if (!neverConnected) return;
+    try { if (!localStorage.getItem(SETUP_KEY)) router.replace("/setup"); } catch { /* The setup card below still links there. */ }
+  }, [neverConnected, router]);
   return <>
-    <div className="welcome-panel"><div className="welcome-icon"><Sparkles size={24} /></div><div><h2>Every request has a compute budget.</h2><p>Profile the task. Admit a feasible plan. Observe the outcome. Replan only within the remaining allowance.</p></div><Link href="/budget-lab">Explore Budget Lab <ArrowRight size={16} /></Link></div>
-    <Notice error={overview.error} />
-    <div className="metric-grid">{[
-      { label: "Total requests", value: data?.request_count ?? "—", icon: Activity, hint: "Latest 1,000 saved requests" },
-      { label: "Recorded inference cost", value: data ? usd(data.known_cost_micro_usd) : "—", icon: Coins, hint: `${data?.unknown_usage_count ?? 0} requests with unknown usage` },
-      { label: "P95 wall time", value: data?.p95_latency_ms != null ? `${data.p95_latency_ms.toFixed(0)} ms` : "—", icon: Clock3, hint: "Completed records, including timeouts" },
-      { label: "Runtime replans", value: data?.replanned_requests ?? "—", icon: GitBranch, hint: "Requests with more than one plan" },
-    ].map(item => <div className="metric card" key={item.label}><div className="metric-top"><span>{item.label}</span><item.icon size={17} /></div><div className="metric-value">{item.value}</div><small>{item.hint}</small></div>)}</div>
-    <div className="overview-grid"><section className="card"><div className="card-heading"><div><h2>Recent executions</h2><p>Actual saved results from your local controller.</p></div><Link href="/requests" className="text-link">View all <ArrowRight size={13} /></Link></div>{requests.data?.requests.length ? <RequestTable records={requests.data.requests} compact /> : <Empty title="Your first trace starts here" description="Run a request to see routing decisions, usage, and budget outcomes." action={<Link href="/playground" className="button primary"><Play size={14} /> Open Live Router</Link>} />}</section>
-    <div className="stack"><section className="card padded"><div className="section-icon"><ShieldCheck size={20} /></div><h2>Research integrity</h2><div className="integrity-row"><span>Answer quality</span><Badge>Not measured</Badge></div><div className="integrity-row"><span>Recorded violations</span><strong>{data?.violation_count ?? "—"}</strong></div><div className="integrity-row"><span>Recorded provider paths</span><Badge tone="warning">{data?.synthetic === false ? "Includes live API" : "Synthetic mock"}</Badge></div><p className="small-copy">Format validity is an online signal. Independent task scoring and held-out comparisons are still pending.</p></section><section className="card padded"><div className="section-icon teal"><Workflow size={20} /></div><h2>Inspect the full decision path</h2><p className="small-copy">Every admitted call has a reservation and a persisted event sequence.</p><div className="mini-flow"><span>Profile</span><ChevronRight size={12} /><span>Plan</span><ChevronRight size={12} /><span>Reserve</span><ChevronRight size={12} /><span>Observe</span></div></section></div></div>
+    <section className="home-hero">
+      <h1>What do you want to do?</h1>
+      <div className="workspace-shortcuts">
+        <Link href="/chat"><MessageSquare size={19} aria-hidden="true" /><div><strong>Chat</strong><p>Ask a question or keep a conversation going.</p></div><ArrowRight size={17} aria-hidden="true" /></Link>
+        <Link href="/playground" aria-label="Run a task"><Play size={19} aria-hidden="true" /><div><strong>Run a task</strong><p>Work with your files and review each edit.</p></div><ArrowRight size={17} aria-hidden="true" /></Link>
+        <Link href="/agent"><Terminal size={19} aria-hidden="true" /><div><strong>Use the agent</strong><p>Explore a project on this computer.</p></div><ArrowRight size={17} aria-hidden="true" /></Link>
+      </div>
+      <Link className="text-link" href="/playground/demo">Try a demo</Link>
+    </section>
+    <Notice error={connections.error} />
+    {connections.data && (live.length ? <section className="setup-status" aria-label="Setup status">
+      <div><span>Local models</span><strong>{localModels || "None"}</strong></div>
+      <div><span>Cloud</span><strong>{cloudNames.join(", ") || "None"}</strong></div>
+      <div><span>Monthly Chat limit</span><strong>{month ? `${usd(month.remaining_micro_usd, 2)} left of ${usd(month.cap_micro_usd, 2)}` : "Not set"}</strong></div>
+      <Link href="/setup" className="text-link">Change setup <ArrowRight size={14} /></Link>
+    </section> : <section className="setup-status setup-needed" aria-label="Setup status">
+      <div><strong>Connect a model to get started</strong><span>Quick setup finds local models or adds a cloud provider.</span></div>
+      <Link href="/setup" className="button primary">Start quick setup <ArrowRight size={15} /></Link>
+    </section>)}
+    <div className="workspace-panels">
+      <section className="card" aria-labelledby="saved-task-heading">
+        <div className="card-heading"><h2 id="saved-task-heading">Saved tasks</h2></div>
+        <Notice error={saved.error} />
+        {saved.loading ? <p className="loading">Loading saved tasks…</p> : !saved.error && (
+          tasks.length ? <ul className="workspace-task-list">{tasks.map(task => <li key={task.id}>
+            <Link href={`/playground/${task.id}`}><FolderOpen size={17} aria-hidden="true" />
+              <span>{task.title || "Untitled task"}</span><ArrowRight size={15} aria-hidden="true" />
+            </Link>
+          </li>)}</ul> : <p className="loading">Tasks appear here after your first run.</p>
+        )}
+      </section>
+      <section className="card" aria-labelledby="live-usage-heading">
+        <div className="card-heading"><div><h2 id="live-usage-heading">Spending</h2>
+          <p>Latest 1,000 requests, without demos.</p></div>
+          <Link href="/requests" className="text-link">Results <ArrowRight size={14} /></Link></div>
+        <Notice error={overview.error} />
+        {overview.loading ? <p className="loading">Loading usage…</p> : !overview.error && (usage ?
+          <dl className="workspace-usage">
+            <div><dt>Reported by providers</dt><dd>{usage.request_count.provider_reported ? usd(usage.cost_micro_usd.provider_reported) : "No records"}</dd></div>
+            <div><dt>Estimated from your prices</dt><dd>{usage.request_count.price_estimated ? usd(usage.cost_micro_usd.price_estimated) : "No records"}</dd></div>
+            <div><dt>Results with unknown cost</dt><dd>{usage.request_count.unresolved}</dd></div>
+          </dl> : <p className="loading">Usage breakdown is unavailable.</p>)}
+      </section>
+    </div>
   </>;
 }
 
-function RequestTable({ records, compact = false }: { records: RequestRecord[]; compact?: boolean }) {
-  return <div className="table-wrap"><table><thead><tr><th>Request</th><th>Status</th>{!compact && <th>Family</th>}<th>Final model</th><th>Cost</th><th>Plans</th><th /></tr></thead><tbody>{records.map(record => <tr key={record.request_id}><td><Link href={`/requests/${record.request_id}`} className="mono request-id">{shortId(record.request_id)}</Link><small className="table-sub">{new Date(record.created_at).toLocaleTimeString()}</small></td><td><Status status={record.status} /></td>{!compact && <td>{record.result?.profile.family || "—"}</td>}<td><span className="mono">{record.result?.final_plan?.model_id || "—"}</span></td><td className="mono">{record.result ? usd(record.result.cost_micro_usd) : "Pending"}</td><td>{record.result?.plans?.length ?? (record.result?.initial_plan ? 1 : 0)}</td><td><Link aria-label={`Inspect request ${shortId(record.request_id)}`} href={`/requests/${record.request_id}`} className="icon-button"><ArrowUpRight size={15} /></Link></td></tr>)}</tbody></table></div>;
+function RequestTable({ records }: { records: RequestRecord[] }) {
+  return <div className="table-wrap"><table><thead><tr><th>Request</th><th>Status</th><th>Family</th><th>Final model</th><th>Cost</th><th>Plans</th><th /></tr></thead><tbody>{records.map(record => <tr key={record.request_id}><td><Link href={`/requests/${record.request_id}`} className="mono request-id">{shortId(record.request_id)}</Link><small className="table-sub">{new Date(record.created_at).toLocaleTimeString()}</small></td><td><Status status={record.status} /></td><td>{record.result?.profile.family || "—"}</td><td><span className="mono">{record.result?.final_plan?.model_id || "—"}</span></td><td className="mono">{record.result ? costLabel(record.result) : isTerminal(record.status) ? "Result unavailable" : "Pending"}</td><td>{record.result?.plans?.length ?? (record.result?.initial_plan ? 1 : 0)}</td><td><Link aria-label={`Inspect request ${shortId(record.request_id)}`} href={`/requests/${record.request_id}`} className="icon-button"><ArrowUpRight size={15} /></Link></td></tr>)}</tbody></table></div>;
 }
 
 function Requests() {
@@ -154,7 +228,7 @@ function Inspector({ id, traceOnly = false }: { id: string; traceOnly?: boolean 
   const record = useRemote<RequestRecord>(`/v1/requests/${id}`, 2000);
   const trace = useRemote<{ events: TraceEvent[] }>(`/v1/traces/${id}`, 2000);
   const result = record.data?.result;
-  return <><div className="toolbar"><Link href="/requests" className="text-link">← All requests</Link><span className="mono muted grow">{id}</span>{record.data && <Status status={record.data.status} />}<Export value={{ request: record.data, events: trace.data?.events }} name={`trace-${shortId(id)}.json`} /></div><Notice error={record.error || trace.error} />{result && !traceOnly && <><div className="metric-grid">{[{ label: "Recorded cost", value: usd(result.cost_micro_usd) }, { label: "Charged tokens", value: result.usage ? result.usage.input_tokens + result.usage.output_tokens : "Unknown" }, { label: "Model / verification calls", value: `${result.budget.model_calls} / ${result.budget.verification_calls || 0}` }, { label: "Wall time", value: `${result.elapsed_ms || 0} ms` }].map(m => <div className="card metric" key={m.label}><span className="muted">{m.label}</span><div className="metric-value">{m.value}</div></div>)}</div><div className="split"><section className="card padded"><h2>Final available answer</h2><Badge tone="warning">Correctness unmeasured</Badge><p className="small-copy">{result.synthetic === false ? "Live API" : "Synthetic mock"} · Cost basis: {result.cost_basis || "synthetic_prices"}</p><pre className="answer">{result.answer || "No answer returned."}</pre><p className="small-copy">Stop reason: <span className="mono">{result.stop_reason}</span></p></section><section className="card padded"><h2>Task profile</h2><div className="integrity-row"><span>Family</span><Badge>{result.profile.family}</Badge></div><div className="integrity-row"><span>Rule-based difficulty</span><strong>{result.profile.difficulty.toFixed(2)}</strong></div><div className="integrity-row"><span>Input estimate</span><strong>{result.profile.context_tokens} tokens</strong></div><p className="small-copy">Heuristic profile; no calibrated task-quality predictor.</p></section></div><div className="split"><PlanCard plan={result.initial_plan} label="Initial plan" /><PlanCard plan={result.final_plan} label="Final plan" /></div></>}
+  return <><div className="toolbar"><Link href="/requests" className="text-link">← All requests</Link><span className="mono muted grow">{id}</span>{record.data && <Status status={record.data.status} />}<Export value={{ request: record.data, events: trace.data?.events }} name={`trace-${shortId(id)}.json`} /></div><Notice error={record.error || trace.error} />{result && !traceOnly && <><div className="metric-grid">{[{ label: "Cost", value: costLabel(result) }, { label: "Observed tokens", value: result.usage ? result.usage.input_tokens + result.usage.output_tokens : "Unknown" }, { label: "Model / verification calls", value: `${result.budget.model_calls} / ${result.budget.verification_calls || 0}` }, { label: "Wall time", value: result.elapsed_ms == null ? "Not recorded" : `${result.elapsed_ms.toFixed(0)} ms` }].map(m => <div className="card metric" key={m.label}><span className="muted">{m.label}</span><div className="metric-value">{m.value}</div></div>)}</div><div className="split"><section className="card padded"><h2>Final available answer</h2><Badge tone="warning">Correctness unmeasured</Badge><p className="small-copy">{result.synthetic === false ? "Live API" : "Synthetic mock"} · Cost basis: {result.cost_basis || "synthetic_prices"}</p><pre className="answer">{result.answer || "No answer returned."}</pre><p className="small-copy">Stop reason: <span className="mono">{result.stop_reason}</span></p></section><section className="card padded"><h2>Task profile</h2><div className="integrity-row"><span>Family</span><Badge>{result.profile.family}</Badge></div><div className="integrity-row"><span>Rule-based difficulty</span><strong>{result.profile.difficulty.toFixed(2)}</strong></div><div className="integrity-row"><span>Input estimate</span><strong>{result.profile.context_tokens} tokens</strong></div><p className="small-copy">Heuristic profile; no calibrated task-quality predictor.</p></section></div><div className="split"><PlanCard plan={result.initial_plan} label="Initial plan" /><PlanCard plan={result.final_plan} label="Final plan" /></div></>}
     <div className="inspector-grid"><section className="card"><div className="card-heading"><div><h2>Execution timeline</h2><p>Click an event to inspect its saved payload.</p></div><Badge>{trace.data?.events.length || 0} events</Badge></div><Timeline events={trace.data?.events || []} /></section><section className="card padded"><h2>Budget & reconciliation</h2>{result ? <><Badge tone={result.budget.usage_status === "known" ? "success" : "warning"}>{result.budget.usage_status}</Badge><Json value={result.budget} /><h3>Online signals</h3><Json value={result.evaluations || []} /></> : <p className="small-copy">Final accounting becomes available when execution stops. Inspect reservations in the live timeline.</p>}</section></div>
   </>;
 }
@@ -175,11 +249,14 @@ function Playground() {
   const [policy, setPolicy] = useState("computeflow-v0");
   const [routingPriority, setRoutingPriority] = useState("balanced");
   const [cost, setCost] = useState("0.01");
-  const [tokens, setTokens] = useState(4096);
+  const [tokens, setTokens] = useState(8192);
+  const [outputTokens, setOutputTokens] = useState(2048);
   const [calls, setCalls] = useState(3);
   const [verification, setVerification] = useState(2);
-  const [deadline, setDeadline] = useState(10000);
+  const [deadline, setDeadline] = useState(120000);
   const [busy, setBusy] = useState(false);
+  const [connectingLocal, setConnectingLocal] = useState(false);
+  const [copiedResult, setCopiedResult] = useState(false);
   const [error, setError] = useState("");
   const [id, setId] = useState("");
   const [result, setResult] = useState<Result | null>(null);
@@ -189,7 +266,22 @@ function Playground() {
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const policies = useRemote<{ policies: Policy[] }>("/v1/policies");
   useEffect(() => () => { stream.current?.close(); if (timer.current) clearInterval(timer.current); }, []);
+  async function connectLocalQuick() {
+    setConnectingLocal(true); setError("");
+    try {
+      const res = await api<{ runtimes: Array<{ kind: string; name: string; base_url: string; status: string; models: unknown[] }> }>("/v1/local-llms/discover");
+      const active = res.runtimes.find(r => r.status === "running" && r.models.length > 0);
+      if (!active) {
+        setError("No running Ollama or LM Studio server found locally. Start one or add an API key in Connections.");
+        return;
+      }
+      await api("/v1/providers", { name: active.name, kind: active.kind, base_url: active.base_url, api_key: "local-llm-no-key", models: active.models });
+      await modelCatalog.refresh();
+    } catch (e) { setError((e as Error).message); }
+    finally { setConnectingLocal(false); }
+  }
   function body() { return { prompt, policy, routing_priority: routingPriority, expected_format: format, mock_scenario: mode === "mock" ? scenario : "success",
+    max_output_tokens: mode === "live" ? outputTokens : undefined,
     execution_mode: mode, model_pool: selectedModel ? [selectedModel] : undefined,
     constraints: { max_cost_usd: cost, max_total_tokens: tokens, max_model_calls: calls,
       max_verification_calls: verification, max_tool_calls: 0, max_latency_ms: deadline, accounting_mode: mode === "mock" ? "strict" : "best_effort" } }; }
@@ -219,8 +311,8 @@ function Playground() {
       timer.current = setInterval(() => void check(), 700);
     } catch (error) { setError((error as Error).message); setBusy(false); }
   }
-  return <><div className="card padded"><div className="form-grid"><label>Execution mode<select disabled={busy} value={mode} onChange={e => { setMode(e.target.value); setSelectedModel(""); setAuthorizeLive(false); setPreview(null); }}><option value="mock">Offline mock</option><option value="live">Live API</option></select></label><label>Model pool<select disabled={busy} value={selectedModel} onChange={e => setSelectedModel(e.target.value)}><option value="">Automatic routing within this mode</option>{modelCatalog.data?.models.filter(m => m.enabled && m.synthetic === (mode === "mock")).map(m => <option key={m.id} value={m.id}>{m.provider_model_id || m.id}</option>)}</select></label></div>{mode === "live" && <><p className="small-copy">Live mode sends your prompt to a connected provider. Cost admission uses your unverified prices and a token heuristic; final remote billing can differ. Unknown usage stops further live dispatch.</p><label className="check-label"><input type="checkbox" disabled={busy} checked={authorizeLive} onChange={e => setAuthorizeLive(e.target.checked)} />I authorize live calls within the displayed estimated cost and call caps</label></>}</div><div className="example-bar"><span>Try a scenario</span>{examples.map(example => <button className="example-button" key={example.label} disabled={busy || mode === "live"} onClick={() => { setPrompt(example.prompt); setFormat(example.format); setScenario(example.scenario); setPreview(null); }}><Sparkles size={12} />{example.label}</button>)}</div><Notice error={error} /><div className="router-grid"><section className="card padded"><div className="section-heading"><h2>Request configuration</h2><Badge tone="warning">{mode === "mock" ? "Mock provider" : "Live API · best effort"}</Badge></div><label>Prompt<textarea rows={7} value={prompt} onChange={e => setPrompt(e.target.value)} disabled={busy} placeholder="Describe your task…" /></label><div className="form-grid"><label>Routing policy<select value={policy} onChange={e => setPolicy(e.target.value)} disabled={busy}>{policies.data?.policies.map(p => <option value={p.id} key={p.id}>{p.config.name}</option>) || <option value="computeflow-v0">ComputeFlow adaptive</option>}</select></label><label>Routing priority<select value={routingPriority} onChange={e => { setRoutingPriority(e.target.value); setPreview(null); }} disabled={busy}><option value="balanced">Balanced · task difficulty</option><option value="cost">Lowest estimated cost</option><option value="speed">Fastest · observed latency, cost fallback</option><option value="quality">Higher assigned tier · unverified quality proxy</option></select></label><label>Expected format<select value={format} disabled={busy} onChange={e => setFormat(e.target.value)}><option value="text">Text · unverified</option><option value="json">JSON · parse check</option></select></label></div><p className="small-copy">Speed uses this installation’s observed median model latency when available; with no history it falls back to estimated cost. “Higher tier” is your configured label, not a measured quality score.</p><div className="divider" /><div className="section-heading"><h3>Resource envelope</h3><Badge>{mode === "mock" ? "Strict mock admission" : "Estimated live admission"}</Badge></div><div className="form-grid"><label>Maximum cost · USD<input type="number" min="0" step="0.001" value={cost} disabled={busy} onChange={e => setCost(e.target.value)} /></label><label>Total charged tokens<input type="number" min="0" value={tokens} disabled={busy} onChange={e => setTokens(Number(e.target.value))} /></label><label>Model call cap<input type="number" min="0" max="20" value={calls} disabled={busy} onChange={e => setCalls(Number(e.target.value))} /></label><label>Verification cap<input type="number" min="0" value={verification} disabled={busy} onChange={e => setVerification(Number(e.target.value))} /></label><label>Deadline · milliseconds<input type="number" min="0" value={deadline} disabled={busy} onChange={e => setDeadline(Number(e.target.value))} /></label><label>Fault injection<select value={scenario} disabled={busy || mode === "live"} onChange={e => setScenario(e.target.value)}>{["success", "format_failure", "truncation", "recoverable_failure", "delay", "unknown_usage", "failure"].map(s => <option key={s}>{s}</option>)}</select></label></div><p className="small-copy">Tools are disabled. Mock outcomes are synthetic; live prices are user supplied. Preview creates no reservation or provider call.</p><div className="button-row"><button className="button secondary" disabled={busy || !prompt} onClick={async () => { try { setPreview(await api("/v1/plan", body())); setError(""); } catch (e) { setError((e as Error).message); } }}><GitBranch size={14} /> Preview plan</button>{busy ? <button className="button danger" onClick={async () => { try { await api(`/v1/requests/${id}/cancel`, {}); } catch (e) { setError((e as Error).message); } }}><Square size={13} /> Cancel request</button> : <button className="button primary" disabled={!prompt.trim() || (mode === "live" && !authorizeLive)} onClick={() => void start()}><Play size={14} /> Execute request</button>}</div>{preview && <PlanCard plan={preview.plan} label="Estimate only · no dispatch" />}</section>
-    <div className="stack"><section className="card padded outcome"><div className="section-heading"><h2>Execution outcome</h2>{result ? <Status status={result.status} /> : busy ? <Badge tone="purple"><span className="pulse" /> Running</Badge> : <Badge>Ready</Badge>}</div>{result ? <><pre className="answer">{result.answer || "No answer returned."}</pre><div className="result-strip"><span>Cost<strong>{usd(result.cost_micro_usd)}</strong></span><span>Model calls<strong>{result.budget.model_calls}</strong></span><span>Plans<strong>{result.plans?.length || 0}</strong></span></div><p className="small-copy mono">{result.stop_reason}</p><Link href={`/requests/${id}`} className="text-link">Inspect full request <ArrowUpRight size={14} /></Link></> : <Empty title={busy ? "Following the execution" : "Your next decision trace"} description={busy ? "Events stream below as reservations, calls, and observations are saved." : "Run a prompt to see the selected model and actual budget outcome."} />}</section><section className="card"><div className="card-heading"><h2>Live decision timeline</h2><Badge>{events.length} events</Badge></div><Timeline events={events} /></section></div></div></>;
+  return <><div className="card padded"><div className="form-grid"><label>Execution mode<select disabled={busy} value={mode} onChange={e => { setMode(e.target.value); setCost(e.target.value === "live" ? "0" : "0.01"); setSelectedModel(""); setAuthorizeLive(false); setPreview(null); }}><option value="mock">Demo · no provider calls</option><option value="live">Connected models · may use credit</option></select></label><label>Model pool<select disabled={busy} value={selectedModel} onChange={e => setSelectedModel(e.target.value)}><option value="">Automatic routing within this mode</option>{modelCatalog.data?.models.filter(m => m.enabled && m.synthetic === (mode === "mock")).map(m => <option key={m.id} value={m.id}>{m.provider_model_id || m.id}</option>)}</select></label></div>{mode === "live" && <>{!modelCatalog.data?.models.some(m => m.enabled && !m.synthetic) && <div className="inline-connect-row spaced"><span>No cloud API or local LLM connected yet.</span><button type="button" className="button secondary small" disabled={connectingLocal} onClick={() => void connectLocalQuick()}>{connectingLocal ? "Connecting…" : "Connect Local Ollama ($0)"}</button><Link className="text-link" href="/providers">Open Connections</Link></div>}<p className="small-copy">Live mode sends your prompt to a connected provider. Local Ollama/LM Studio models cost $0; cloud costs use your unverified prices and a token heuristic.</p><label className="check-label"><input type="checkbox" disabled={busy} checked={authorizeLive} onChange={e => setAuthorizeLive(e.target.checked)} />I authorize live calls within the displayed estimated cost and call caps</label></>}</div><div className="example-bar"><span>Try a scenario</span>{examples.map(example => <button className="example-button" key={example.label} disabled={busy || mode === "live"} onClick={() => { setPrompt(example.prompt); setFormat(example.format); setScenario(example.scenario); setPreview(null); }}><Sparkles size={12} />{example.label}</button>)}</div><Notice error={error} /><div className="router-grid"><section className="card padded"><div className="section-heading"><h2>What would you like to do?</h2><Badge tone="warning">{mode === "mock" ? "Mock provider" : "Live API · best effort"}</Badge></div><div className="mode-pills" role="group" aria-label="Task optimization goal"><button type="button" disabled={busy} className={`mode-pill ${policy === "compound-v2-gbdt" && routingPriority === "cost" ? "active" : ""}`} onClick={() => { setPolicy("compound-v2-gbdt"); setRoutingPriority("cost"); setPreview(null); }}>Save Cost · Local First</button><button type="button" disabled={busy} className={`mode-pill ${policy === "computeflow-v0" && routingPriority === "balanced" ? "active" : ""}`} onClick={() => { setPolicy("computeflow-v0"); setRoutingPriority("balanced"); setPreview(null); }}>Balanced</button><button type="button" disabled={busy} className={`mode-pill ${policy === "compound-v2-gbdt" && routingPriority === "quality" ? "active" : ""}`} onClick={() => { setPolicy("compound-v2-gbdt"); setRoutingPriority("quality"); setPreview(null); }}>Verified Quality</button></div><label>Your task<textarea rows={6} value={prompt} onChange={e => setPrompt(e.target.value)} disabled={busy} placeholder="Describe your task…" /></label><h3 className="subheading">Your limits</h3><div className="form-grid"><label>Maximum cost · USD<input type="number" min="0" step="0.001" value={cost} disabled={busy} onChange={e => setCost(e.target.value)} /></label><label>Model call cap<input type="number" min="0" max="20" value={calls} disabled={busy} onChange={e => setCalls(Number(e.target.value))} /></label></div><p className="small-copy">Demo costs are simulated. Connected models use the cost and call limits you set.</p><details className="task-options"><summary>Advanced options</summary><div className="form-grid"><label>Routing policy<select value={policy} onChange={e => setPolicy(e.target.value)} disabled={busy}>{policies.data?.policies.map(p => <option value={p.id} key={p.id}>{p.config.name}</option>) || <option value="computeflow-v0">ComputeFlow adaptive</option>}</select></label><label>Routing priority<select value={routingPriority} onChange={e => { setRoutingPriority(e.target.value); setPreview(null); }} disabled={busy}><option value="balanced">Balanced · task difficulty</option><option value="cost">Lowest estimated cost</option><option value="speed">Fastest · observed latency, cost fallback</option><option value="quality">Higher assigned tier · unverified quality proxy</option></select></label><label>Expected format<select value={format} disabled={busy} onChange={e => setFormat(e.target.value)}><option value="text">Text · unverified</option><option value="json">JSON · parse check</option></select></label></div><p className="small-copy">Speed uses this installation’s observed median model latency when available; with no history it falls back to estimated cost. “Higher tier” is your configured label, not a measured quality score.</p><div className="divider" /><div className="section-heading"><h3>Resource envelope</h3><Badge>{mode === "mock" ? "Strict mock admission" : "Estimated live admission"}</Badge></div><div className="form-grid">{mode === "live" && <label>Maximum output tokens per call<input type="number" min="1" max="32768" value={outputTokens} disabled={busy} onChange={e => setOutputTokens(Number(e.target.value))} /></label>}<label>Total charged tokens<input type="number" min="0" value={tokens} disabled={busy} onChange={e => setTokens(Number(e.target.value))} /></label><label>Verification cap<input type="number" min="0" value={verification} disabled={busy} onChange={e => setVerification(Number(e.target.value))} /></label><label>Deadline · milliseconds<input type="number" min="0" value={deadline} disabled={busy} onChange={e => setDeadline(Number(e.target.value))} /></label><label>Fault injection<select value={scenario} disabled={busy || mode === "live"} onChange={e => setScenario(e.target.value)}>{["success", "format_failure", "truncation", "recoverable_failure", "delay", "unknown_usage", "failure"].map(s => <option key={s}>{s}</option>)}</select></label></div><p className="small-copy">Tools are disabled. Mock outcomes are synthetic; live prices are user supplied. Preview creates no reservation or provider call.</p></details><div className="button-row"><button className="button secondary" disabled={busy || !prompt} onClick={async () => { try { setPreview(await api("/v1/plan", body())); setError(""); } catch (e) { setError((e as Error).message); } }}><GitBranch size={14} /> Preview plan</button>{busy ? <button className="button danger" onClick={async () => { try { await api(`/v1/requests/${id}/cancel`, {}); } catch (e) { setError((e as Error).message); } }}><Square size={13} /> Cancel request</button> : <button className="button primary" disabled={!prompt.trim() || (mode === "live" && !authorizeLive)} onClick={() => void start()}><Play size={14} /> Execute request</button>}</div>{preview && <PlanCard plan={preview.plan} label="Estimate only · no dispatch" />}</section>
+    <div className="stack"><section className="card padded outcome"><div className="section-heading"><h2>Your result</h2>{result && result.answer && <button type="button" className="copy-btn" onClick={() => { void navigator.clipboard.writeText(result.answer || "").then(() => { setCopiedResult(true); setTimeout(() => setCopiedResult(false), 1500); }).catch(() => {}); }}>{copiedResult ? <><Check size={12} />Copied</> : <><Copy size={12} />Copy result</>}</button>}{result ? <Status status={result.status} /> : busy ? <Badge tone="purple"><span className="pulse" /> Running</Badge> : <Badge>Ready</Badge>}</div>{result ? <><pre className="answer">{result.answer || "No answer returned."}</pre><div className="result-strip"><span>Cost<strong>{usd(result.cost_micro_usd)}</strong></span><span>Model calls<strong>{result.budget.model_calls}</strong></span><span>Plans<strong>{result.plans?.length || 0}</strong></span></div><p className="small-copy mono">{result.stop_reason}</p><Link href={`/requests/${id}`} className="text-link">Inspect full request <ArrowUpRight size={14} /></Link></> : <Empty title={busy ? "Following the execution" : "Your result will appear here"} description={busy ? "Events stream below as reservations, calls, and observations are saved." : "Start with a demo task. You can review the answer, model choice, and usage here."} />}</section><section className="card"><div className="card-heading"><h2>Live decision timeline</h2><Badge>{events.length} events</Badge></div><Timeline events={events} /></section></div></div></>;
 }
 
 function Models() {
@@ -289,5 +381,18 @@ function Evidence() {
 }
 
 function Settings() {
-  return <div className="split"><section className="card padded"><div className="section-icon"><Terminal size={20} /></div><h2>API access</h2><label>Local API URL<input readOnly value="http://127.0.0.1:8000" /></label><label>Dashboard URL<input readOnly value="http://127.0.0.1:3000" /></label><p className="small-copy">The dashboard proxies requests through its server. Provider credentials belong on the server.</p><a className="button secondary" href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">Open API documentation <ArrowUpRight size={14} /></a><Json value={{ method: "POST", path: "/v1/requests", body: { prompt: "Your task", policy: "computeflow-v0", constraints: { max_cost_usd: "0.01", max_model_calls: 3 } } }} /></section><section className="card padded"><div className="section-icon teal"><ShieldCheck size={20} /></div><h2>Research & data boundaries</h2>{[["Prompt retention", "Hash only; answers may contain prompt fragments"], ["Execution store", "Local SQLAlchemy / SQLite development store"], ["Online verification", "Local JSON parsing; correctness remains unmeasured"], ["Code execution", "Disabled until isolated verification is validated"], ["Provider billing", "Synthetic fixture prices only"], ["Remote deployment", "Pending security and authentication review"]].map(([label, value]) => <div className="settings-row" key={label}><strong>{label}</strong><p>{value}</p></div>)}</section></div>;
+  return <div className="settings-page">
+    <section className="card padded"><h2>Quick setup</h2><p className="small-copy">Find new local models, add a cloud provider or change your limit.</p><Link className="button secondary" href="/setup">Open quick setup</Link></section>
+    <section className="card padded"><h2>Monthly Chat limit</h2><LimitSettings /></section>
+    <section className="card padded"><h2>Your data</h2>{[
+      ["Conversations and results", "Stored in a database on this computer."],
+      ["API keys", "Encrypted on this computer. They are never shown again after you save them."],
+      ["Local models", "Messages go only to the model server on this computer."],
+      ["Cloud models", "The provider you choose receives the message and any context sent with it."],
+    ].map(([label, value]) => <div className="settings-row" key={label}><strong>{label}</strong><p>{value}</p></div>)}</section>
+    <details className="card padded"><summary>Developer access</summary><p className="small-copy">The dashboard passes requests to a local API. These are the default addresses.</p>
+      <label>Local API URL<input readOnly value="http://127.0.0.1:8000" /></label>
+      <a className="text-link" href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">Open API documentation <ArrowUpRight size={14} /></a>
+      <Json value={{ method: "POST", path: "/v1/requests", body: { prompt: "Your task", policy: "computeflow-v0", constraints: { max_cost_usd: "0.01", max_model_calls: 3 } } }} /></details>
+  </div>;
 }

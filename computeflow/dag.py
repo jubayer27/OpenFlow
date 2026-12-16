@@ -10,6 +10,7 @@ Breaks a complex request into a bounded sub-task graph:
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,6 +37,10 @@ class SubTaskNode(BaseModel):
     max_tokens_budget: int | None = None
     requires_reservation: bool = False
     description: str
+    # CF-161: what re-running this node does outside OpenFlow. Action-ID idempotency
+    # protects billing, not tools: a repair that re-executes an "external" node (a
+    # payment, an email, a database write) would repeat that effect.
+    side_effect: Literal["none", "idempotent", "external"] = "none"
 
 
 class WorkflowDAG(BaseModel):
@@ -123,3 +128,125 @@ def compile_workflow_dag(
         max_verification_calls=budget.max_verification_calls,
         max_tool_calls=budget.max_tool_calls,
     )
+
+
+def validate_acyclic_dag(nodes: list[SubTaskNode]) -> list[str]:
+    """Validate unique node IDs, declared dependencies, and acyclicity; return topological order."""
+    by_id: dict[str, SubTaskNode] = {}
+    for node in nodes:
+        if node.node_id in by_id:
+            raise ValueError(f"Duplicate node_id: {node.node_id}")
+        by_id[node.node_id] = node
+
+    in_degree: dict[str, int] = {nid: 0 for nid in by_id}
+    children: dict[str, list[str]] = {nid: [] for nid in by_id}
+    for node in nodes:
+        for dep in node.depends_on:
+            if dep not in by_id:
+                raise ValueError(f"Node {node.node_id} depends on unknown node {dep}")
+            children[dep].append(node.node_id)
+            in_degree[node.node_id] += 1
+
+    queue = deque([nid for nid, deg in in_degree.items() if deg == 0])
+    order: list[str] = []
+    while queue:
+        nid = queue.popleft()
+        order.append(nid)
+        for child in children[nid]:
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                queue.append(child)
+
+    if len(order) != len(by_id):
+        raise ValueError("Cycle detected in WorkflowDAG")
+    return order
+
+
+class SideEffectReplayError(RuntimeError):
+    """A repair would re-execute a node whose external side effect already happened."""
+
+    def __init__(self, node_ids: list[str]):
+        self.node_ids = node_ids
+        super().__init__(
+            "Repair would re-run completed nodes with external side effects: "
+            + ", ".join(node_ids)
+            + ". Make them idempotent or pass allow_external_replay=True after review."
+        )
+
+
+class SurgicalDAGState:
+    """Dependency-preserving execution state for surgical node repair."""
+
+    def __init__(self, nodes: list[SubTaskNode]):
+        self.topo_order = validate_acyclic_dag(nodes)
+        self.nodes = {n.node_id: n for n in nodes}
+        self.children: dict[str, list[str]] = {n.node_id: [] for n in nodes}
+        for n in nodes:
+            for dep in n.depends_on:
+                self.children[dep].append(n.node_id)
+        self.outputs: dict[str, Any] = {}
+        self.verified: dict[str, bool] = {}
+
+    def ready_nodes(self) -> list[str]:
+        """Return uncompleted node IDs whose declared parents all have outputs."""
+        return [
+            nid
+            for nid in self.topo_order
+            if nid not in self.outputs
+            and all(dep in self.outputs for dep in self.nodes[nid].depends_on)
+        ]
+
+    def parent_artifacts(self, node_id: str) -> dict[str, Any]:
+        """Return only the declared parent outputs for a node."""
+        return {dep: self.outputs[dep] for dep in self.nodes[node_id].depends_on if dep in self.outputs}
+
+    def record_output(self, node_id: str, output: Any, *, verified: bool) -> None:
+        self.outputs[node_id] = output
+        self.verified[node_id] = verified
+
+    def transitive_descendants(self, node_id: str) -> set[str]:
+        """Return all transitive downstream node IDs depending on node_id."""
+        desc: set[str] = set()
+        queue = deque(self.children.get(node_id, []))
+        while queue:
+            cur = queue.popleft()
+            if cur not in desc:
+                desc.add(cur)
+                queue.extend(self.children.get(cur, []))
+        return desc
+
+    def external_replays(self, node_id: str) -> list[str]:
+        """Completed descendants with external side effects that a repair of node_id would re-run."""
+        return sorted(
+            nid
+            for nid in self.transitive_descendants(node_id)
+            if nid in self.outputs and self.nodes[nid].side_effect == "external"
+        )
+
+    def repair_node(
+        self,
+        node_id: str,
+        new_output: Any,
+        *,
+        verified: bool,
+        allow_external_replay: bool = False,
+    ) -> set[str]:
+        """Update node_id and invalidate only transitive descendants if output changed.
+
+        Refuses (before changing any state) when the invalidation would re-run a completed
+        node marked `side_effect="external"`, unless the caller explicitly allows it.
+        """
+        changed = node_id not in self.outputs or self.outputs[node_id] != new_output
+        if changed and not allow_external_replay:
+            blocked = self.external_replays(node_id)
+            if blocked:
+                raise SideEffectReplayError(blocked)
+        self.outputs[node_id] = new_output
+        self.verified[node_id] = verified
+        if not changed:
+            return set()
+        invalidated = self.transitive_descendants(node_id)
+        for dep_id in invalidated:
+            self.outputs.pop(dep_id, None)
+            self.verified.pop(dep_id, None)
+        return invalidated

@@ -11,7 +11,7 @@ dependencies = [
   "psycopg[binary]>=3.2,<4",
   "sqlalchemy>=2.0,<3",
   "uvicorn>=0.34,<1",
-  "cryptography>=46,<48",
+  "cryptography>=51.0.1,<52",
 ]
 
 [dependency-groups]
@@ -19,6 +19,13 @@ dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint.per-file-ignores]
+# The CF-159 per-workflow closures are awaited inside the same loop iteration, so
+# late binding of loop variables (B023) cannot change their values.
+"scripts/run_cf159_unified_baselines.py" = ["B023"]
+# Kept as it ran for the recorded v0.80 evaluation.
+"experiments/compound_v080_live_eval.py" = ["F401"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

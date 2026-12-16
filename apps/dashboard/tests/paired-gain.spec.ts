@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("rescue/harm dashboard runs, exports and stops on unknown usage", async ({ page }) => {
   await page.goto("/");
+  await page.getByText("Advanced", { exact: true }).click();
   await page.getByRole("navigation").getByRole("link", { name: "Rescue & Harm", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Rescue & Harm", exact: true })).toBeVisible();
   await expect(page.getByText("Synthetic only · No provider calls", { exact: true })).toBeVisible();

@@ -4,21 +4,29 @@ import asyncio
 import hashlib
 import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from uuid import uuid4
 
 from computeflow import live_provider
 from computeflow.contracts import (
+    ChatMessage,
     ExecuteRequest,
     ExecuteResult,
     PolicyConfig,
     RequestStatus,
+    ToolCall,
     Usage,
     UtilityEstimate,
+    context_text,
+    count_message_images,
+    message_text,
 )
 from computeflow.dag import compile_workflow_dag
 from computeflow.durable_ledger import DurableBudgetLedger
 from computeflow.generation import current_settings
+from computeflow.learned_controller import get_runtime_continuation_controller
+from computeflow.learned_selector import InitialSelectorBridge
 from computeflow.local_brain import (
     SubTaskDAGPlan,
     allocate_bard_sr,
@@ -30,7 +38,14 @@ from computeflow.micro_router import (
     decide_micro_route,
     selective_step_verified_synthesis,
 )
-from computeflow.planner import estimate_tokens, plan, profile
+from computeflow.planner import (
+    estimate_cost,
+    estimate_tokens,
+    estimate_tool_schema_tokens,
+    plan,
+    profile,
+    reservation_input_tokens,
+)
 from computeflow.policies import ensure_defaults
 from computeflow.provider import MockProvider
 from computeflow.registry import catalog
@@ -67,29 +82,55 @@ async def execute(
     started_at: float | None = None,
     quality_artifact: QualityArtifact | None = None,
     initial_output_allowance: int | None = None,
+    initial_selector: InitialSelectorBridge | None = None,
+    *,
+    stream: bool = False,
+    on_delta: Callable[[str], Awaitable[None]] | None = None,
 ) -> ExecuteResult:
     if request.execution_mode == "live" and (
         request.constraints.max_cost_usd is None or request.constraints.accounting_mode != "best_effort"
     ):
         raise ValueError("Live requests require an explicit cost cap and best_effort accounting")
+    initial_output_allowance = initial_output_allowance or request.max_output_tokens
     started_at = started_at if started_at is not None else time.monotonic()
     ensure_defaults(store)
     stored_policy = store.get_policy(request.policy)
     if stored_policy is None:
         raise ValueError("Unknown policy revision")
     policy = PolicyConfig.model_validate(stored_policy["config"])
+    if policy.initial_selector_sha256 is not None:
+        if request.execution_mode != "mock":
+            raise ValueError("Historical initial-selector integration is offline-only")
+        if (
+            initial_selector is None
+            or initial_selector.artifact_sha256 != policy.initial_selector_sha256
+            or initial_selector.bindings_sha256 != policy.initial_selector_bindings_sha256
+        ):
+            raise ValueError("Compound policy requires its exact selector and worker bindings")
+    elif initial_selector is not None:
+        raise ValueError("Selector injection requires an explicitly pinned compound policy")
     if policy.routing_mode == "calibrated" and (
         quality_artifact is None or policy.quality_artifact_sha256 != quality_artifact.sha256
     ):
         raise ValueError("Calibrated policy requires its exact frozen quality artifact")
     if initial_output_allowance is not None and initial_output_allowance < 1:
         raise ValueError("Initial output allowance must be positive")
+    user_prompt_text = message_text(request.messages[-1]) if request.messages else request.prompt
+    image_count = count_message_images(request.messages)
+    requires_vision = image_count > 0
+    requires_tools = bool(request.tools and request.tool_choice != "none")
     task_analysis = (
-        analyze(request.prompt)
+        analyze(user_prompt_text)
         if policy.routing_mode in ("task_aware", "compound", "bard_sr")
         else None
     )
-    task_profile = task_analysis.to_profile() if task_analysis else profile(request.prompt)
+    task_profile = (
+        task_analysis.to_profile().model_copy(
+            update={"context_tokens": estimate_tokens(request.prompt)}
+        )
+        if task_analysis
+        else profile(request.prompt)
+    )
     if request.task_family is not None:
         task_profile = task_profile.model_copy(update={"family": request.task_family})
     models = tuple(
@@ -117,23 +158,24 @@ async def execute(
         else None
     )
     if workflow_dag is not None:
-        active_prompt = build_step_structured_prompt(
-            request.prompt,
-            task_family=task_profile.family,
-            expected_format=request.expected_format,
-        )
-        task_profile = task_profile.model_copy(
-            update={
-                "context_tokens": max(
-                    task_profile.context_tokens, estimate_tokens(active_prompt)
-                )
-            }
-        )
+        if request.messages is None or task_profile.family != "general" or request.expected_format == "json":
+            active_prompt = build_step_structured_prompt(
+                user_prompt_text,
+                task_family=task_profile.family,
+                expected_format=request.expected_format,
+            )
+            task_profile = task_profile.model_copy(
+                update={
+                    "context_tokens": max(
+                        task_profile.context_tokens, estimate_tokens(active_prompt)
+                    )
+                }
+            )
         store.event(request_id, "dag_compiled", workflow_dag.model_dump())
     bard_dag: SubTaskDAGPlan | None = None
     if policy.routing_mode == "bard_sr":
         bard_dag = allocate_bard_sr(
-            request.prompt,
+            user_prompt_text,
             request.constraints,
             models,
             policy,
@@ -189,15 +231,22 @@ async def execute(
     evaluations = []
     compound_candidates: list[tuple[str | None, StepVerificationResult]] = []
     answer = None
+    collected_tool_calls: list[ToolCall] = []
     aggregate_usage = Usage(input_tokens=0, output_tokens=0)
     unknown_usage = False
     reported_costs_only = True
+    last_provider_error = None
     status = RequestStatus.ABSTAINED
     stop_reason = "no_feasible_plan"
     latency_estimates_ms = store.recent_model_latency_stats()
+    initial_models = (
+        tuple(m for m in models if m.id == request.preferred_initial_model_id)
+        if request.preferred_initial_model_id
+        else models
+    )
     selected = (
         select_action(
-            quality_artifact, task_profile, ledger.remaining_budget(), models, policy
+            quality_artifact, task_profile, ledger.remaining_budget(), initial_models, policy
         )
         if policy.routing_mode == "calibrated"
         else (
@@ -214,15 +263,34 @@ async def execute(
         else plan(
             task_profile,
             ledger.remaining_budget(),
-            models,
+            initial_models,
             policy,
             routing_priority=request.routing_priority,
             latency_estimates_ms=latency_estimates_ms,
             output_allowance=initial_output_allowance,
+            requires_tools=requires_tools,
+            requires_vision=requires_vision,
+            image_count=image_count,
+            tools=request.tools,
         )
     )
     active_action = None
     active_model = None
+    selector_stop_reason = None
+    if initial_selector is not None:
+        if deadline is not None and time.monotonic() >= deadline:
+            selected = None
+            selector_stop_reason = "deadline_expired_before_selector"
+        else:
+            selector_result = initial_selector.select(
+                request.prompt, task_profile, ledger.remaining_budget(), models, policy, ledger,
+                lambda event, payload: store.event(request_id, event, payload),
+                output_allowance=initial_output_allowance,
+                routing_priority=request.routing_priority, latency_estimates_ms=latency_estimates_ms,
+            )
+            selected = selector_result.plan
+            unknown_usage = selector_result.usage_unknown
+            selector_stop_reason = selector_result.reason if selected is None else None
     bard_node_idx = 0
     bard_node_candidates: dict[str, list[tuple[str | None, StepVerificationResult]]] = {}
     bard_completed_outputs: list[tuple[str, str]] = []
@@ -246,6 +314,9 @@ async def execute(
                 )
                 break
             if selected is None:
+                if selector_stop_reason is not None:
+                    status, stop_reason = RequestStatus.ABSTAINED, selector_stop_reason
+                    break
                 if (
                     policy.routing_mode == "bard_sr"
                     and bard_dag is not None
@@ -259,6 +330,46 @@ async def execute(
                 else:
                     status, stop_reason = RequestStatus.BUDGET_EXHAUSTED, "no_feasible_action"
                 break
+            model = next(model for model in models if model.id == selected.model_id)
+            # Preserve conversation roles/history while actually sending the controller's
+            # current subtask/repair instruction. Reserve the entire dispatched payload.
+            dispatch_prompt = active_prompt
+            if policy.routing_mode == "bard_sr" and bard_completed_outputs:
+                dispatch_prompt = "".join(
+                    f"Prior accepted output from {title}:\n{output}\n\n"
+                    for title, output in bard_completed_outputs
+                ) + active_prompt
+            dispatch_messages = request.messages
+            if request.messages is not None and dispatch_prompt != request.prompt:
+                if policy.routing_mode == "compound" and request.messages[-1].role == "user":
+                    dispatch_messages = [
+                        *request.messages[:-1],
+                        ChatMessage(role="user", content=dispatch_prompt),
+                    ]
+                else:
+                    dispatch_messages = [
+                        *request.messages,
+                        ChatMessage(role="user", content=dispatch_prompt),
+                    ]
+            dispatch_text = context_text(dispatch_messages) if dispatch_messages else dispatch_prompt
+            if policy.routing_mode == "bard_sr" and initial_output_allowance is not None:
+                selected = selected.model_copy(update={
+                    "max_output_tokens": min(initial_output_allowance, model.output_limit)
+                })
+            tool_bound = estimate_tool_schema_tokens(request.tools, synthetic=model.synthetic)
+            input_bound = (
+                reservation_input_tokens(profile(dispatch_text), model)
+                + image_count * 512
+                + tool_bound
+            )
+            if input_bound + selected.max_output_tokens > model.context_limit:
+                status, stop_reason = RequestStatus.BUDGET_EXHAUSTED, "full_context_exceeds_worker_limit"
+                break
+            selected = selected.model_copy(update={
+                "estimated_input_tokens": input_bound,
+                "reserved_tokens": input_bound + selected.max_output_tokens,
+                "reserved_micro_usd": estimate_cost(model, input_bound, selected.max_output_tokens),
+            })
             action_id = str(uuid4())
             if not ledger.reserve(action_id, selected):
                 status, stop_reason = RequestStatus.BUDGET_EXHAUSTED, "reservation_rejected"
@@ -284,25 +395,56 @@ async def execute(
                     "action_id": action_id,
                     "model_id": model.id,
                     "elapsed_ms": (time.monotonic() - started_at) * 1000,
+                    # Prompt-free node pointer so the dashboard flow view can
+                    # light up the correct sub-task lane in real time.
+                    **(
+                        {"node_id": bard_dag.nodes[bard_node_idx].node_id}
+                        if policy.routing_mode == "bard_sr"
+                        and bard_dag is not None
+                        and bard_node_idx < len(bard_dag.nodes)
+                        else {}
+                    ),
                 },
             )
             timeout = None if deadline is None else max(0, deadline - time.monotonic())
             try:
                 dispatch_started = time.monotonic()
+                extra_live_kwargs: dict[str, object] = {}
+                if request.ollama_reasoning_effort is not None:
+                    extra_live_kwargs["ollama_reasoning_effort"] = request.ollama_reasoning_effort
+                if dispatch_messages is not None:
+                    extra_live_kwargs["messages"] = dispatch_messages
+                if request.tools is not None:
+                    extra_live_kwargs["tools"] = request.tools
+                if request.tool_choice is not None:
+                    extra_live_kwargs["tool_choice"] = request.tool_choice
+                if stream:
+                    extra_live_kwargs["stream"] = True
+                if on_delta is not None:
+                    extra_live_kwargs["on_delta"] = on_delta
+                extra_mock_kwargs: dict[str, object] = {}
+                if request.tools is not None:
+                    extra_mock_kwargs["tools"] = request.tools
+                if request.tool_choice is not None:
+                    extra_mock_kwargs["tool_choice"] = request.tool_choice
+                if on_delta is not None:
+                    extra_mock_kwargs["on_delta"] = on_delta
                 generation = (
                     MockProvider().generate(
-                        active_prompt,
+                        dispatch_prompt,
                         selected.max_output_tokens,
                         model_id=model.id,
                         scenario=request.mock_scenario,
                         expected_format=request.expected_format,
                         attempt=step + 1,
+                        **extra_mock_kwargs,
                     ) if model.synthetic else live_provider.generate(
-                        store, model, active_prompt, selected.max_output_tokens,
-                        **({"messages": request.messages} if request.messages is not None else {}),
+                        store, model, dispatch_prompt, selected.max_output_tokens,
+                        **extra_live_kwargs,
                     )
                 )
                 observation = await asyncio.wait_for(generation, timeout=timeout)
+                last_provider_error = observation.error
             except TimeoutError:
                 ledger.settle(action_id, None, model)
                 active_action = None
@@ -329,6 +471,26 @@ async def execute(
                 reported_costs_only &= observation.usage.reported_cost_micro_usd is not None
             if observation.answer is not None:
                 answer = observation.answer
+            if observation.tool_calls:
+                if not ledger.reserve_tool(len(observation.tool_calls)):
+                    status, stop_reason = RequestStatus.BUDGET_EXHAUSTED, "tool_call_budget_exhausted"
+                    store.event(
+                        request_id,
+                        "tool_calls_rejected",
+                        {"requested": len(observation.tool_calls), "budget": asdict(ledger.snapshot())},
+                    )
+                    break
+                collected_tool_calls = list(observation.tool_calls)
+                store.event(
+                    request_id,
+                    "tool_calls_emitted",
+                    {
+                        "action_id": action_id,
+                        "count": len(collected_tool_calls),
+                        "names": [tc.function.name for tc in collected_tool_calls],
+                        "budget": asdict(ledger.snapshot()),
+                    },
+                )
             store.event(
                 request_id,
                 "settled",
@@ -337,11 +499,20 @@ async def execute(
                     "model_id": model.id,
                     "finish_reason": observation.finish_reason,
                     "error": observation.error,
+                    "reported_model_id": observation.reported_model_id,
                     "latency_ms": action_latency_ms,
                     "usage": observation.usage.model_dump() if observation.usage else None,
                     "budget": asdict(ledger.snapshot()),
                 },
             )
+            if collected_tool_calls and not observation.error:
+                if unknown_usage and (
+                    request.constraints.accounting_mode == "strict" or request.execution_mode == "live"
+                ):
+                    status, stop_reason = RequestStatus.COMPLETED, "usage_unknown_no_further_dispatch"
+                else:
+                    status, stop_reason = RequestStatus.COMPLETED, "tool_calls_dispatched"
+                break
             trigger = observation.error or (
                 "truncation" if observation.finish_reason == "length" else None
             )
@@ -384,14 +555,37 @@ async def execute(
                     bard_node_candidates.setdefault(curr_node.node_id, []).append(
                         (observation.answer, step_verification)
                     )
+                    # Prompt-free, answer-free verification receipt for the flow view.
+                    store.event(
+                        request_id,
+                        "subtask_verified",
+                        {
+                            "node_id": curr_node.node_id,
+                            "attempt": len(bard_node_candidates[curr_node.node_id]),
+                            "model_id": model.id,
+                            "state": step_verification.state,
+                            "confidence": step_verification.confidence,
+                            "repair_planned": bard_repair_plan is not None
+                            and step_verification.state != "step_verified",
+                        },
+                    )
                 else:
+                    ver_family = task_profile.family
+                    if (
+                        request.messages is not None
+                        and request.expected_format == "text"
+                        and ver_family == "coding"
+                        and "def " not in user_prompt_text
+                        and "```" not in (observation.answer or "")
+                    ):
+                        ver_family = "general"
                     step_verification = verify_step_structure(
-                        request.prompt,
+                        user_prompt_text,
                         observation.answer,
                         observation.finish_reason,
                         error=observation.error,
                         expected_format=request.expected_format,
-                        task_family=task_profile.family,
+                        task_family=ver_family,
                         reasoning_tokens=(
                             observation.usage.reasoning_tokens if observation.usage else 0
                         ),
@@ -544,13 +738,8 @@ async def execute(
                     if next_assign is None:
                         status, stop_reason = RequestStatus.ABSTAINED, f"missing_assignment_{next_node.node_id}"
                         break
-                    prev_context = (
-                        f"Verified output from {curr_node.title}:\n{node_ans}\n\n"
-                        if node_ans
-                        else ""
-                    )
                     active_prompt = build_step_structured_prompt(
-                        f"{prev_context}Now complete {next_node.title}: {next_node.sub_prompt}",
+                        f"Now complete {next_node.title}: {next_node.sub_prompt}",
                         task_family=next_node.family,
                         expected_format=next_node.expected_format,
                     )
@@ -577,6 +766,10 @@ async def execute(
                     stop_reason = f"bard_sr_unverified_{best_ver.state}"
                 break
             if policy.routing_mode == "compound" and step_verification is not None:
+                learned_ctrl = get_runtime_continuation_controller(
+                    policy.continuation_controller_family,
+                    policy.continuation_controller_revision,
+                )
                 decision = (
                     decide_micro_route(
                         task_profile,
@@ -585,18 +778,19 @@ async def execute(
                         policy,
                         selected,
                         step_verification,
-                        original_prompt=request.prompt,
+                        original_prompt=user_prompt_text,
                         expected_format=request.expected_format,
                         previous_answer=observation.answer,
                         routing_priority=request.routing_priority,
                         latency_estimates_ms=latency_estimates_ms,
+                        learned_controller=learned_ctrl,
                     )
                     if step + 1 < policy.max_steps
                     else None
                 )
                 if decision is None or decision.action == "stop" or decision.next_plan is None:
                     synth_ans, synth_idx, synth_reason = selective_step_verified_synthesis(
-                        request.prompt,
+                        user_prompt_text,
                         compound_candidates,
                         expected_format=request.expected_format,
                         task_family=task_profile.family,
@@ -617,7 +811,10 @@ async def execute(
                         if 0 <= synth_idx < len(compound_candidates)
                         else step_verification
                     )
-                    if answer is not None and best_ver.state in ("step_verified", "unverified_bare"):
+                    if answer is not None and (
+                        best_ver.state in ("step_verified", "unverified_bare")
+                        or (request.messages is not None and not observation.error)
+                    ):
                         status = RequestStatus.COMPLETED
                         stop_reason = f"compound_{synth_reason}"
                     else:
@@ -629,7 +826,7 @@ async def execute(
                         stop_reason = decision.reason if decision else "compound_step_cap"
                     break
                 active_prompt = build_step_structured_prompt(
-                    request.prompt,
+                    user_prompt_text,
                     task_family=task_profile.family,
                     expected_format=request.expected_format,
                     preserved_prefix_steps=decision.preserved_prefix_steps,
@@ -743,7 +940,7 @@ async def execute(
             and not stop_reason.startswith("compound_")
         ):
             synth_ans, synth_idx, synth_reason = selective_step_verified_synthesis(
-                request.prompt,
+                user_prompt_text,
                 compound_candidates,
                 expected_format=request.expected_format,
                 task_family=task_profile.family,
@@ -787,8 +984,10 @@ async def execute(
     result = ExecuteResult(
         request_id=request_id,
         trace_id=request_id,
+        provider_error=last_provider_error,
         status=status,
         answer=answer,
+        tool_calls=collected_tool_calls,
         stop_reason=stop_reason,
         profile=task_profile,
         initial_plan=plans[0] if plans else None,

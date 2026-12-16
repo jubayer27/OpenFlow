@@ -1,16 +1,51 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, microPer1k, type Provider as ApiProvider } from "../lib/api";
+import { CloudSetup, LocalSetup } from "./provider-setup";
 
-type Provider = { id: string; name: string; synthetic: boolean; enabled?: boolean;
-  health: string; credential_status: string; models: string[]; base_url?: string };
+type Provider = { id: string; name: string; synthetic: boolean; local?: boolean; enabled?: boolean;
+  health: string; credential_status: string; models: string[]; base_url?: string; kind?: string; stale_price_models?: string[];
+  model_config?: Array<{alias: string; provider_model_id: string; [key: string]: unknown}> };
 type ModelForm = { alias: string; provider_model_id: string; tier: string; context_limit: string;
-  output_limit: string; input_price: string; output_price: string; price_source: string;
-  price_checked_on: string; token_parameter: string };
-const emptyModel = (): ModelForm => ({ alias: "", provider_model_id: "", tier: "small",
-  context_limit: "", output_limit: "", input_price: "", output_price: "", price_source: "",
-  price_checked_on: new Date().toISOString().slice(0, 10), token_parameter: "max_tokens" });
+  output_limit: string; input_price: string; output_price: string; cached_price: string; cache_write_price: string; price_source: string;
+  price_checked_on: string; token_parameter: string; supports_tools: boolean; supports_vision: boolean };
+const isLocalKind = (kind?: string) => kind === "ollama" || kind === "lmstudio" || kind === "local_openai";
+const defaultPriceSource = (kind: string) =>
+  kind === "nvidia" ? "https://build.nvidia.com/models"
+  : kind === "openai" ? "https://openai.com/api/pricing/"
+  : kind === "groq" ? "https://console.groq.com/docs/models"
+  : kind === "anthropic" ? "https://www.anthropic.com/pricing"
+  : kind === "gemini" ? "https://ai.google.dev/pricing"
+  : kind === "ollama" ? "https://ollama.com/library"
+  : kind === "lmstudio" ? "https://lmstudio.ai"
+  : kind === "local_openai" ? "https://localhost.localdomain/local-model"
+  : "https://openrouter.ai/models";
+// CF-168: optional prompt-cache billing classes; omitted when blank.
+const cachePrices = (m: ModelForm) => ({
+  ...(m.cached_price.trim() ? { cached_input_micro_usd_per_1k: microPer1k(m.cached_price) } : {}),
+  ...(m.cache_write_price.trim() ? { cache_write_micro_usd_per_1k: microPer1k(m.cache_write_price) } : {}),
+});
+const emptyModel = (kind = "openrouter"): ModelForm => ({
+  alias: "",
+  provider_model_id: "",
+  tier: isLocalKind(kind) ? "small" : "medium",
+  context_limit: isLocalKind(kind) ? "4096" : "",
+  output_limit: isLocalKind(kind) ? "2048" : "",
+  input_price: isLocalKind(kind) ? "0" : "",
+  output_price: isLocalKind(kind) ? "0" : "",
+  cached_price: "",
+  cache_write_price: "",
+  price_source: defaultPriceSource(kind),
+  price_checked_on: new Date().toISOString().slice(0, 10),
+  token_parameter: (kind === "groq" || kind === "openai") ? "max_completion_tokens" : "max_tokens",
+  supports_tools: false,
+  supports_vision: false,
+});
+
+function sanitizeAlias(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 50);
+}
 
 function RotateCredential({ id, onSaved }: { id: string; onSaved: () => Promise<void> }) {
   const key = useRef<HTMLInputElement>(null);
@@ -25,62 +60,159 @@ function RotateCredential({ id, onSaved }: { id: string; onSaved: () => Promise<
     {error && <p role="alert">{error}</p>}</form>;
 }
 
+function AddModelInline({ id, kind, onSaved }: { id: string; kind?: string; onSaved: () => Promise<void> }) {
+  const [m, setM] = useState<ModelForm>(() => emptyModel(kind || "nvidia"));
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [available, setAvailable] = useState<string[]>([]);
+  return <form className="spaced" onSubmit={async e => {
+    e.preventDefault(); setBusy(true); setError("");
+    try {
+      await api(`/v1/providers/${id}`, {
+        add_models: [{
+          alias: sanitizeAlias(m.alias),
+          provider_model_id: m.provider_model_id.trim(),
+          tier: m.tier,
+          context_limit: Number(m.context_limit),
+          output_limit: Number(m.output_limit),
+          input_micro_usd_per_1k: microPer1k(m.input_price),
+          output_micro_usd_per_1k: microPer1k(m.output_price),
+          ...cachePrices(m),
+          price_source: m.price_source.trim(),
+          price_checked_on: m.price_checked_on,
+          token_parameter: m.token_parameter,
+          supports_tools: m.supports_tools,
+          supports_vision: m.supports_vision,
+        }],
+      }, "PATCH");
+      setM(emptyModel(kind || "nvidia"));
+      await onSaved();
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }}>
+    <p className="small-copy">Use the complete provider model ID, including nvidia/ for NVIDIA-owned models. Metadata discovery makes no completion call.</p>
+    <button type="button" className="button secondary small" disabled={busy} onClick={async () => {
+      setBusy(true); setError("");
+      try { const result = await api<{health:string;model_ids:string[]}>(`/v1/providers/${id}/check`, {});
+        setAvailable(result.model_ids); if (result.health !== "metadata_accessible") setError(`Metadata check: ${result.health}. Check the connection or credential.`);
+      } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    }}>Find available model IDs</button>
+    {available.length > 0 && <label>Available model ID<select value={available.includes(m.provider_model_id) ? m.provider_model_id : ""} onChange={e => setM({...m, provider_model_id:e.target.value, alias:m.alias || sanitizeAlias(e.target.value)})}>
+      <option value="">Choose an advertised model</option>{available.map(id => <option key={id}>{id}</option>)}</select></label>}
+    <div className="form-grid">
+      <label>Model alias<input required placeholder="e.g. llama-3-70b" value={m.alias} onChange={e => setM({ ...m, alias: sanitizeAlias(e.target.value) })} /></label>
+      <label>Provider model ID<input required placeholder="e.g. meta/llama-3.3-70b-instruct" value={m.provider_model_id} onChange={e => setM({ ...m, provider_model_id: e.target.value })} /></label>
+      <label>Routing tier<select value={m.tier} onChange={e => setM({ ...m, tier: e.target.value })}><option>small</option><option>medium</option><option>large</option></select></label>
+      <label>Context limit<input required type="number" min="1" value={m.context_limit} onChange={e => setM({ ...m, context_limit: e.target.value })} /></label>
+      <label>Output limit<input required type="number" min="1" value={m.output_limit} onChange={e => setM({ ...m, output_limit: e.target.value })} /></label>
+      <label>Output cap parameter<select value={m.token_parameter} onChange={e => setM({...m,token_parameter:e.target.value})}><option>max_tokens</option><option>max_completion_tokens</option></select></label>
+      <label>Input USD per million tokens<input required type="number" min="0" step="0.001" value={m.input_price} onChange={e => setM({...m,input_price:e.target.value})} /></label>
+      <label>Output USD per million tokens<input required type="number" min="0" step="0.001" value={m.output_price} onChange={e => setM({...m,output_price:e.target.value})} /></label>
+      <label>Cached input USD per million (optional)<input type="number" min="0" step="0.001" value={m.cached_price} onChange={e => setM({...m,cached_price:e.target.value})} /></label>
+      <label>Cache write USD per million (optional)<input type="number" min="0" step="0.001" value={m.cache_write_price} onChange={e => setM({...m,cache_write_price:e.target.value})} /></label>
+      <label>Price checked on<input required type="date" value={m.price_checked_on} onChange={e => setM({...m,price_checked_on:e.target.value})} /></label>
+      <label>Price source URL<input required type="url" value={m.price_source} onChange={e => setM({ ...m, price_source: e.target.value })} /></label>
+    </div>
+    {error && <p className="notice error" role="alert">{error}</p>}
+    <button className="button primary small" disabled={busy}>{busy ? "Adding…" : "Save model to provider"}</button>
+  </form>;
+}
+
 export default function ProviderConnections() {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [name, setName] = useState("");
   const [kind, setKind] = useState("openrouter");
   const [baseURL, setBaseURL] = useState("");
-  const [models, setModels] = useState<ModelForm[]>([emptyModel()]);
+  const [models, setModels] = useState<ModelForm[]>([emptyModel("openrouter")]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [rotating, setRotating] = useState("");
+  const [addingModelFor, setAddingModelFor] = useState("");
+  const [metadata, setMetadata] = useState<Record<string, string[]>>({});
+  const [loaded, setLoaded] = useState(false);
   const key = useRef<HTMLInputElement>(null);
   const refresh = useCallback(async () => {
-    const data = await api<{ providers: Provider[] }>("/v1/providers"); setProviders(data.providers);
+    const data = await api<{ providers: Provider[] }>("/v1/providers"); setProviders(data.providers); setLoaded(true);
   }, []);
   useEffect(() => { void refresh().catch(e => setError(e.message)); }, [refresh]);
-  const editModel = (index: number, field: keyof ModelForm, value: string) =>
-    setModels(previous => previous.map((m, i) => i === index ? { ...m, [field]: value } : m));
-  return <><div className="notice"><span>Connections are stored on this local server. Saved keys are encrypted and never returned. Model limits, tiers and prices are supplied by you and remain unverified. Saving makes no provider call.</span></div>
+  const live = providers.filter(provider => !provider.synthetic);
+  const editModel = (index: number, field: keyof ModelForm, value: string | boolean) =>
+    setModels(previous => previous.map((m, i) => i === index ? { ...m, [field]: field === "alias" && typeof value === "string" ? sanitizeAlias(value) : value } : m));
+  return <>
     {error && <div className="notice error" role="alert">{error}</div>}
     {notice && <div className="notice" role="status">{notice}</div>}
-    {providers.map(provider => <section className="card padded" key={provider.id}>
-      <div className="section-heading"><h2>{provider.name}</h2><span className="badge">{provider.synthetic ? "Synthetic mock" : provider.enabled ? "Enabled" : "Disabled"}</span></div>
-      <p className="small-copy">{provider.synthetic ? "Offline fixtures" : provider.base_url} · {provider.credential_status} · {provider.health}</p>
-      <div className="chips">{provider.models.map(id => <span className="badge" key={id}>{id}</span>)}</div>
+    {live.length === 0 && loaded && <p className="small-copy">Nothing connected yet. Start with a model on this computer or a cloud provider below.</p>}
+    {live.map(provider => <section className="card padded" key={provider.id}>
+      <div className="section-heading"><h2>{provider.name}</h2><span className="badge">{provider.local ? (provider.enabled ? "Local · $0" : "Local · Disabled") : provider.enabled ? "Enabled" : "Disabled"}</span></div>
+      <p className="small-copy">{provider.base_url} · {provider.local ? "No key needed" : "Key stored encrypted"} · {({ not_checked: "Not checked yet", metadata_accessible: "Reachable", credential_rejected: "Key rejected", unreachable: "Could not connect" } as Record<string, string>)[provider.health] ?? provider.health}</p>
+      {provider.stale_price_models?.length ? <p className="small-copy" role="status">Price not re-checked in 90+ days: {provider.stale_price_models.join(", ")}. Cost limits use these prices, so update them from the provider&apos;s price page.</p> : null}
+      <div className="chips">{provider.models.map((id, i) => <span className="badge" key={id}>{provider.model_config?.[i]?.provider_model_id || id}</span>)}</div>
+      {metadata[provider.id] && provider.model_config?.map(model => {
+        const ids = metadata[provider.id];
+        const matches = ids.filter(id => id.endsWith("/" + model.provider_model_id));
+        const suggestion = !model.provider_model_id.includes("/") && matches.length === 1 ? matches[0] : null;
+        return <p className="small-copy" key={model.alias}>{model.provider_model_id}: {ids.includes(model.provider_model_id) ? "advertised by this provider (inference not tested)" : "not in this provider's model list"}
+          {suggestion && <button className="button secondary small" disabled={busy} onClick={async () => {
+            setBusy(true); setError(""); try {
+              await api(`/v1/providers/${provider.id}`, {models:provider.model_config!.map(m => m.alias === model.alias ? {...m,provider_model_id:suggestion} : m)}, "PATCH");
+              await refresh(); setNotice(`Saved complete model ID: ${suggestion}`);
+            } catch (e) {setError((e as Error).message);} finally {setBusy(false);}
+          }}>Use {suggestion}</button>}
+        </p>;
+      })}
       {!provider.synthetic && <><div className="button-row">
         <button className="button secondary" disabled={busy || !provider.enabled} onClick={async () => {
           setBusy(true); setError(""); try { const result = await api<{ health: string; model_ids: string[] }>(`/v1/providers/${provider.id}/check`, {});
-            setNotice(`Metadata check: ${result.health}. ${result.model_ids.length} model IDs returned; inference has not been tested.`); await refresh();
+            setMetadata(previous => ({...previous,[provider.id]:result.model_ids}));
+            setNotice(result.health === "metadata_accessible" ? `Connected. ${result.model_ids.length} models are available. No message was sent.` : result.health === "credential_rejected" ? "The provider rejected this key. Replace it and test again." : "Could not reach this provider. Check that it is running or that you are online."); await refresh();
           } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-        }}>Check metadata access</button>
+        }}>Test connection</button>
         <button className="button secondary" disabled={busy} onClick={async () => {
           setBusy(true); try { await api(`/v1/providers/${provider.id}`, { enabled: !provider.enabled }, "PATCH"); await refresh(); }
           catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-        }}>{provider.enabled ? "Disable provider" : "Enable provider"}</button>
-        <button className="button secondary" onClick={() => setRotating(rotating === provider.id ? "" : provider.id)}>Rotate credential</button>
-      </div>{rotating === provider.id && <RotateCredential id={provider.id} onSaved={async () => { await refresh(); setRotating(""); }} />}</>}
+        }}>{provider.enabled ? "Turn off" : "Turn on"}</button>
+        {!provider.local && <button className="button secondary" onClick={() => setRotating(rotating === provider.id ? "" : provider.id)}>Replace key</button>}
+        <button className="button secondary" onClick={() => setAddingModelFor(addingModelFor === provider.id ? "" : provider.id)}>Add model</button>
+      </div>{rotating === provider.id && <RotateCredential id={provider.id} onSaved={async () => { await refresh(); setRotating(""); }} />}
+      {addingModelFor === provider.id && <AddModelInline id={provider.id} kind={provider.base_url?.includes("nvidia") ? "nvidia" : provider.kind || "openrouter"} onSaved={async () => { await refresh(); setAddingModelFor(""); setNotice("Model added to provider."); }} />}</>}
     </section>)}
-    <form className="card padded" onSubmit={async e => {
+    <div className="split connection-setup">
+      <section className="card padded"><h2>On this computer</h2><p className="small-copy">Private, with no API cost.</p>
+        <LocalSetup providers={providers as ApiProvider[]} onSaved={async () => { await refresh(); setNotice("Local models connected."); }} /></section>
+      <section className="card padded"><h2>Cloud providers</h2><p className="small-copy">Used only when you choose a cloud option.</p>
+        <CloudSetup onSaved={async name => { await refresh(); setNotice(`${name} connected.`); }} /></section>
+    </div>
+    <details className="card padded manual-setup"><summary>Manual setup</summary>
+    <form onSubmit={async e => {
       e.preventDefault(); setBusy(true); setError(""); setNotice("");
-      try { await api("/v1/providers", { name, kind, base_url: kind === "compatible" ? baseURL : undefined,
-        api_key: key.current?.value, models: models.map(m => ({ alias: m.alias, provider_model_id: m.provider_model_id,
-          tier: m.tier, context_limit: Number(m.context_limit), output_limit: Number(m.output_limit),
-          input_micro_usd_per_1k: Math.ceil(Number(m.input_price) * 1000),
-          output_micro_usd_per_1k: Math.ceil(Number(m.output_price) * 1000), price_source: m.price_source,
-          price_checked_on: m.price_checked_on, token_parameter: m.token_parameter })) });
-        await refresh(); setNotice("Provider saved. Select Live API mode in Live Router to use it with an explicit cost cap.");
-        setName(""); setModels([emptyModel()]);
+      try {
+        const rawKey = key.current?.value?.trim() || "";
+        await api("/v1/providers", { name: name.trim(), kind,
+          base_url: (kind === "compatible" || kind === "local_openai") ? baseURL.trim() : undefined,
+          api_key: isLocalKind(kind) ? (rawKey || "local-llm-no-key") : rawKey,
+          models: models.map(m => ({ alias: sanitizeAlias(m.alias), provider_model_id: m.provider_model_id.trim(),
+            tier: m.tier, context_limit: Number(m.context_limit), output_limit: Number(m.output_limit),
+            input_micro_usd_per_1k: microPer1k(m.input_price),
+            output_micro_usd_per_1k: microPer1k(m.output_price), ...cachePrices(m), price_source: m.price_source.trim(),
+            price_checked_on: m.price_checked_on, token_parameter: m.token_parameter,
+            supports_tools: m.supports_tools, supports_vision: m.supports_vision })) });
+        await refresh(); setNotice("Provider saved. You can now select it in Chat or Run a task.");
+        setName(""); setModels([emptyModel(kind)]);
       } catch (e) { setError((e as Error).message); }
       finally { if (key.current) key.current.value = ""; setBusy(false); }
-    }}><h2>Add API provider</h2><div className="form-grid">
-      <label>Connection name<input required maxLength={80} value={name} onChange={e => setName(e.target.value)} /></label>
-      <label>Provider type<select value={kind} onChange={e => { setKind(e.target.value); setModels(previous => previous.map(m => ({ ...m, token_parameter: e.target.value === "groq" ? "max_completion_tokens" : "max_tokens" }))); }}>
-        <option value="openrouter">OpenRouter</option><option value="groq">Groq</option><option value="compatible">Custom compatible API</option>
+    }}><p className="small-copy">For several models at once, cache prices, or a custom endpoint.</p><div className="form-grid">
+      <label>Connection name<input required maxLength={80} placeholder={isLocalKind(kind) ? "e.g. Local Ollama" : "e.g. NVIDIA NIM"} value={name} onChange={e => setName(e.target.value)} /></label>
+      <label>Provider type<select value={kind} onChange={e => {
+        const next = e.target.value;
+        setKind(next);
+        setModels([emptyModel(next)]);
+        if (key.current) key.current.value = "";
+      }}>
+        <option value="openai">OpenAI API</option><option value="openrouter">OpenRouter</option><option value="groq">Groq</option><option value="nvidia">NVIDIA NIM</option><option value="anthropic">Anthropic (Claude · native API)</option><option value="gemini">Google Gemini (native API)</option><option value="ollama">Ollama (Local · 127.0.0.1:11434 · $0)</option><option value="lmstudio">LM Studio (Local · 127.0.0.1:1234 · $0)</option><option value="local_openai">Local OpenAI Server (127.0.0.1 · $0)</option><option value="compatible">Custom compatible API</option>
       </select></label></div>
-      {kind === "compatible" && <label>HTTPS API base URL<input required type="url" value={baseURL} onChange={e => setBaseURL(e.target.value)} placeholder="Administrator-approved endpoint" /></label>}
-      <label>Provider API key<input ref={key} required type="password" autoComplete="off" maxLength={4096} /></label>
+      {(kind === "compatible" || kind === "local_openai") && <label>{kind === "local_openai" ? "Local HTTP API base URL" : "HTTPS API base URL"}<input required type="url" value={baseURL} onChange={e => setBaseURL(e.target.value)} placeholder={kind === "local_openai" ? "http://127.0.0.1:8080/v1" : "Administrator-approved endpoint"} /></label>}
+      <label>Provider API key<input ref={key} required={!isLocalKind(kind)} type="password" autoComplete="off" maxLength={4096} placeholder={isLocalKind(kind) ? "Optional for local LLMs" : ""} /></label>
       {models.map((model, index) => <fieldset key={index}><legend>Model {index + 1}</legend><div className="form-grid">
         <label>Model alias<input required pattern="[a-z0-9][a-z0-9_-]{0,49}" value={model.alias} onChange={e => editModel(index, "alias", e.target.value)} /></label>
         <label>Provider model ID<input required value={model.provider_model_id} onChange={e => editModel(index, "provider_model_id", e.target.value)} /></label>
@@ -90,11 +222,15 @@ export default function ProviderConnections() {
         <label>Output limit<input required type="number" min="1" value={model.output_limit} onChange={e => editModel(index, "output_limit", e.target.value)} /></label>
         <label>Input USD per million tokens<input required type="number" min="0" step="0.001" value={model.input_price} onChange={e => editModel(index, "input_price", e.target.value)} /></label>
         <label>Output USD per million tokens<input required type="number" min="0" step="0.001" value={model.output_price} onChange={e => editModel(index, "output_price", e.target.value)} /></label>
+        <label>Cached input USD per million (optional)<input type="number" min="0" step="0.001" value={model.cached_price} onChange={e => editModel(index, "cached_price", e.target.value)} /></label>
+        <label>Cache write USD per million (optional)<input type="number" min="0" step="0.001" value={model.cache_write_price} onChange={e => editModel(index, "cache_write_price", e.target.value)} /></label>
         <label>Price source URL<input required type="url" value={model.price_source} onChange={e => editModel(index, "price_source", e.target.value)} /></label>
         <label>Price checked on<input required type="date" value={model.price_checked_on} onChange={e => editModel(index, "price_checked_on", e.target.value)} /></label>
+        <label><input type="checkbox" checked={model.supports_tools} onChange={e => editModel(index, "supports_tools", e.target.checked)} /> Supports tool calling</label>
+        <label><input type="checkbox" checked={model.supports_vision} onChange={e => editModel(index, "supports_vision", e.target.checked)} /> Supports vision (images)</label>
       </div>{models.length > 1 && <button type="button" className="button secondary" onClick={() => setModels(previous => previous.filter((_, i) => i !== index))}>Remove model {index + 1}</button>}</fieldset>)}
-      <p className="small-copy">Use current model IDs and limits from your provider. Tiers are your routing assignments, not measured capability rankings. Custom endpoints require a server administrator to add the hostname to COMPUTEFLOW_PROVIDER_HOSTS.</p>
-      <div className="button-row"><button type="button" className="button secondary" disabled={models.length >= 30} onClick={() => setModels(previous => [...previous, emptyModel()])}>Add another model</button>
+      <p className="small-copy">Use the model ID, limits, and rates for your API account. Enter zero only when your provider confirms a zero API charge for the model. A consumer AI subscription may have separate API billing. Tiers are your routing assignments, not measured capability rankings. Custom endpoints require a server administrator to add the hostname to COMPUTEFLOW_PROVIDER_HOSTS.</p>
+      <div className="button-row"><button type="button" className="button secondary" disabled={models.length >= 30} onClick={() => setModels(previous => [...previous, emptyModel(kind)])}>Add another model</button>
         <button className="button primary" disabled={busy}>{busy ? "Saving…" : "Save provider connection"}</button></div>
-    </form></>;
+    </form></details></>;
 }

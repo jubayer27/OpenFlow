@@ -32,6 +32,8 @@ MODELS = (
         input_micro_usd_per_1k=1500,
         output_micro_usd_per_1k=3000,
         price_snapshot_id="synthetic-v1",
+        supports_tools=True,
+        supports_vision=True,
     ),
 )
 

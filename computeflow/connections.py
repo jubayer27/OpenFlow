@@ -17,32 +17,63 @@ from computeflow.contracts import ModelDescriptor
 from computeflow.storage import ProviderConnectionRow, Store
 
 PRESETS = {
+    "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
     "groq": "https://api.groq.com/openai/v1",
+    "nvidia": "https://integrate.api.nvidia.com/v1",
+    "anthropic": "https://api.anthropic.com/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
 }
+LOCAL_PRESETS = {
+    "ollama": "http://127.0.0.1:11434/v1",
+    "lmstudio": "http://127.0.0.1:1234/v1",
+}
+LOCAL_KINDS = frozenset({"ollama", "lmstudio", "local_openai"})
+_RESERVED_LOCAL_PORTS = frozenset({3000, 3001, 8000})
 _vault_lock = RLock()
 
 
-def validate_endpoint(value: str) -> str:
+def validate_endpoint(value: str, *, kind: str = "compatible") -> str:
     parsed = urlsplit(value)
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or "%" in parsed.path
+        or ".." in parsed.path
+        or "\\" in value
+    ):
+        raise ValueError("Provider endpoint contains forbidden URL components")
+    if kind in LOCAL_KINDS:
+        raw_ports = os.getenv("COMPUTEFLOW_LOCAL_LLM_PORTS", "11434,1234,8080,8001")
+        allowed_ports = {
+            int(p.strip())
+            for p in raw_ports.split(",")
+            if p.strip().isdigit()
+        } - _RESERVED_LOCAL_PORTS
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"127.0.0.1", "localhost"}
+            or parsed.port not in allowed_ports
+        ):
+            raise ValueError(
+                "Local LLM endpoint must use http://127.0.0.1:<port> on an allowed local inference port"
+            )
+        return value.rstrip("/")
     hosts = {
         h.strip()
         for h in os.getenv(
-            "COMPUTEFLOW_PROVIDER_HOSTS", "openrouter.ai,api.groq.com,integrate.api.nvidia.com"
+            "COMPUTEFLOW_PROVIDER_HOSTS",
+            "api.openai.com,openrouter.ai,api.groq.com,integrate.api.nvidia.com,"
+            "api.anthropic.com,generativelanguage.googleapis.com",
         ).split(",")
         if h.strip()
     }
     if (
         parsed.scheme != "https"
         or parsed.hostname not in hosts
-        or parsed.username is not None
-        or parsed.password is not None
         or parsed.port not in (None, 443)
-        or parsed.query
-        or parsed.fragment
-        or "%" in parsed.path
-        or ".." in parsed.path
-        or "\\" in value
     ):
         raise ValueError("Provider endpoint must use HTTPS and an administrator-approved host")
     return value.rstrip("/")
@@ -57,12 +88,16 @@ class ConnectionModel(BaseModel):
     output_limit: int = Field(ge=1, le=1_000_000)
     input_micro_usd_per_1k: int = Field(ge=0, le=1_000_000_000)
     output_micro_usd_per_1k: int = Field(ge=0, le=1_000_000_000)
+    cached_input_micro_usd_per_1k: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    cache_write_micro_usd_per_1k: int | None = Field(default=None, ge=0, le=1_000_000_000)
     price_source: str = Field(min_length=1, max_length=300, pattern=r"^https://[^\s]+$")
     price_checked_on: date
     token_parameter: str = Field(
         default="max_tokens", pattern=r"^(max_tokens|max_completion_tokens)$"
     )
     input_token_overhead: int = Field(default=256, ge=0, le=100_000)
+    supports_tools: bool = False
+    supports_vision: bool = False
 
     @model_validator(mode="after")
     def valid_limits(self):
@@ -73,29 +108,61 @@ class ConnectionModel(BaseModel):
         return self
 
 
+class ConnectionConfigError(ValueError):
+    """Invalid public connection configuration; safe to report without credentials."""
+
+
+def is_ollama_cloud_model(model_id: str) -> bool:
+    """Recognize Ollama's cloud tags under a loopback Ollama connection."""
+    tag = model_id.lower().rsplit(":", 1)[-1]
+    return tag == "cloud" or tag.endswith("-cloud")
+
+
+def validate_models(kind: str, base_url: str, models: list[ConnectionModel]) -> None:
+    if len({m.alias for m in models}) != len(models):
+        raise ConnectionConfigError("Model aliases must be unique; choose another alias")
+    for model in models:
+        ident = model.provider_model_id
+        if kind == "ollama" and is_ollama_cloud_model(ident):
+            raise ConnectionConfigError("Ollama cloud model IDs cannot be saved as local models")
+        if urlsplit(base_url).hostname == "integrate.api.nvidia.com" and "/" not in ident:
+            raise ConnectionConfigError(
+                "NVIDIA needs the complete model ID, including its namespace (for example nvidia/model-name). Use Check metadata access to find available IDs."
+            )
+        if kind == "openrouter" and (ident.startswith("openrouter/") or ":" in ident):
+            raise ConnectionConfigError(
+                "Gateway auto-routing and dynamic model variants are not supported"
+            )
+        if kind == "groq" and (
+            ident.startswith("groq/compound") or ident in {"compound", "compound-beta"}
+        ):
+            raise ConnectionConfigError("Compound models with implicit tools are not supported")
+
+
 class ConnectionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9 _-]+$")
-    kind: str = Field(pattern=r"^(openrouter|groq|compatible)$")
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9 _.-]+$")
+    kind: str = Field(
+        pattern=r"^(openai|openrouter|groq|nvidia|anthropic|gemini|compatible|ollama|lmstudio|local_openai)$"
+    )
     base_url: str | None = Field(default=None, max_length=300)
-    api_key: SecretStr = Field(min_length=1, max_length=4096)
+    api_key: SecretStr = Field(default=SecretStr(""), max_length=4096)
     models: list[ConnectionModel] = Field(min_length=1, max_length=30)
 
     @model_validator(mode="after")
     def valid_config(self):
-        self.base_url = validate_endpoint(PRESETS.get(self.kind) or self.base_url or "")
-        if self.api_key.get_secret_value() in self.model_dump_json(exclude={"api_key"}):
+        raw_key = self.api_key.get_secret_value().strip()
+        if not raw_key:
+            if self.kind not in LOCAL_KINDS:
+                raise ValueError("Cloud provider connections require a non-empty API key")
+            self.api_key = SecretStr("local-llm-no-key")
+        self.base_url = validate_endpoint(
+            PRESETS.get(self.kind) or LOCAL_PRESETS.get(self.kind) or self.base_url or "",
+            kind=self.kind,
+        )
+        if raw_key and raw_key in self.model_dump_json(exclude={"api_key"}):
             raise ValueError("Keep the API key only in the credential field")
-        if len({m.alias for m in self.models}) != len(self.models):
-            raise ValueError("Model aliases must be unique")
-        for model in self.models:
-            model_id = model.provider_model_id
-            if self.kind == "openrouter" and (model_id.startswith("openrouter/") or ":" in model_id):
-                raise ValueError("Gateway auto-routing and dynamic model variants are not supported")
-            if self.kind == "groq" and (
-                model_id.startswith("groq/compound") or model_id in {"compound", "compound-beta"}
-            ):
-                raise ValueError("Compound models with implicit tools are not supported")
+        validate_models(self.kind, self.base_url, self.models)
         return self
 
 
@@ -103,6 +170,14 @@ class ConnectionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool | None = None
     api_key: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
+    add_models: list[ConnectionModel] | None = Field(default=None, min_length=1, max_length=30)
+    models: list[ConnectionModel] | None = Field(default=None, min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def one_model_operation(self):
+        if self.models is not None and self.add_models is not None:
+            raise ValueError("Use either models or add_models, not both")
+        return self
 
 
 def vault() -> Fernet:
@@ -133,6 +208,7 @@ def _load_vault() -> Fernet:
 
 def public_connection(row: ProviderConnectionRow) -> dict:
     config = json.loads(row.config_json)
+    is_local = config.get("kind") in LOCAL_KINDS
     return {
         "id": row.id,
         "name": config["name"],
@@ -140,13 +216,34 @@ def public_connection(row: ProviderConnectionRow) -> dict:
         "base_url": config["base_url"],
         "enabled": bool(row.enabled),
         "health": row.health,
-        "credential_status": "stored_encrypted",
+        "credential_status": "not_required" if is_local else "stored_encrypted",
+        "local": is_local,
         "synthetic": False,
         "models": [f"{row.id}:{m['alias']}" for m in config["models"]],
         "model_config": config["models"],
         "created_at": row.created_at,
-        "price_status": "user_supplied_unverified",
+        "price_status": "local_free_unverified" if is_local else "user_supplied_unverified",
+        # CF-161: cloud prices change; flag user-supplied prices that have not been re-checked.
+        "stale_price_models": [] if is_local else stale_price_aliases(config["models"]),
     }
+
+
+PRICE_STALE_AFTER_DAYS = int(os.getenv("COMPUTEFLOW_PRICE_STALE_DAYS", "90"))
+
+
+def stale_price_aliases(models: list[dict], today: date | None = None) -> list[str]:
+    """Aliases whose recorded price check is older than the staleness window."""
+    today = today or datetime.now(UTC).date()
+    stale = []
+    for model in models:
+        try:
+            checked = date.fromisoformat(str(model.get("price_checked_on")))
+        except ValueError:
+            stale.append(model.get("alias", "?"))
+            continue
+        if (today - checked).days > PRICE_STALE_AFTER_DAYS:
+            stale.append(model.get("alias", "?"))
+    return stale
 
 
 def list_connections(store: Store) -> list[dict]:
@@ -175,11 +272,33 @@ def update_connection(store: Store, connection_id: str, update: ConnectionUpdate
         row = session.get(ProviderConnectionRow, connection_id)
         if row is None:
             raise ValueError("Provider connection not found")
-        if update.api_key is not None:
-            if update.api_key.get_secret_value() in row.config_json:
-                raise ValueError("Keep the API key only in the credential field")
-            row.encrypted_key = vault().encrypt(update.api_key.get_secret_value().encode()).decode()
-            row.health = "not_checked"
+        config = json.loads(row.config_json)
+        if update.models is not None:
+            config["models"] = [m.model_dump(mode="json") for m in update.models]
+        if update.add_models is not None:
+            existing = {m["alias"] for m in config["models"]}
+            for model in update.add_models:
+                if model.alias in existing:
+                    raise ConnectionConfigError(
+                        "Model alias already exists on this provider; choose a different alias or edit the existing model"
+                    )
+                existing.add(model.alias)
+                config["models"].append(model.model_dump(mode="json"))
+        if update.models is not None or update.add_models is not None or update.api_key is not None:
+            try:
+                credential = (
+                    update.api_key.get_secret_value()
+                    if update.api_key is not None
+                    else vault().decrypt(row.encrypted_key.encode()).decode()
+                )
+            except InvalidToken as exc:
+                raise ValueError("Provider credential cannot be decrypted with this vault") from exc
+            # Validate the whole proposed state before changing any persisted fields.
+            validated = ConnectionCreate(**config, api_key=SecretStr(credential))
+            row.config_json = validated.model_dump_json(exclude={"api_key"})
+            if update.api_key is not None:
+                row.encrypted_key = vault().encrypt(credential.encode()).decode()
+                row.health = "not_checked"
         if update.enabled is not None:
             row.enabled = int(update.enabled)
         session.commit()
@@ -192,7 +311,9 @@ def load_connection(store: Store, connection_id: str) -> tuple[dict, str]:
         if row is None or not row.enabled:
             raise ValueError("Provider connection is unavailable")
         config = json.loads(row.config_json)
-        validate_endpoint(config["base_url"])  # Re-check administrator allowlist on every dispatch.
+        validate_endpoint(
+            config["base_url"], kind=config.get("kind", "compatible")
+        )  # Re-check administrator allowlist on every dispatch.
         try:
             key = vault().decrypt(row.encrypted_key.encode()).decode()
         except InvalidToken as error:
@@ -211,11 +332,18 @@ def configured_models(store: Store) -> tuple[ModelDescriptor, ...]:
             output_limit=model["output_limit"],
             input_micro_usd_per_1k=model["input_micro_usd_per_1k"],
             output_micro_usd_per_1k=model["output_micro_usd_per_1k"],
+            cached_input_micro_usd_per_1k=model.get("cached_input_micro_usd_per_1k"),
+            cache_write_micro_usd_per_1k=model.get("cache_write_micro_usd_per_1k"),
             price_snapshot_id=f"user:{model['price_checked_on']}:{model['price_source']}",
-            enabled=connection["enabled"],
+            enabled=connection["enabled"] and not (
+                connection["kind"] == "ollama"
+                and is_ollama_cloud_model(model["provider_model_id"])
+            ),
             synthetic=False,
             token_parameter=model["token_parameter"],
             input_token_overhead=model.get("input_token_overhead", 256),
+            supports_tools=bool(model.get("supports_tools", False)),
+            supports_vision=bool(model.get("supports_vision", False)),
         )
         for connection in list_connections(store)
         for model in connection["model_config"]

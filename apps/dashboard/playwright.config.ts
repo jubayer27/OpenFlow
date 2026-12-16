@@ -12,7 +12,8 @@ export default defineConfig({
   testDir: "./tests",
   workers: 1,
   timeout: 45000,
-  use: { baseURL, viewport: { width: 1440, height: 1000 },
+  // Setup opens on a first visit; setup.spec.ts clears this to test it.
+  use: { baseURL, storageState: { cookies: [], origins: [{ origin: baseURL, localStorage: [{ name: "openflow-setup", value: "done" }] }] }, viewport: { width: 1440, height: 1000 },
     screenshot: "only-on-failure", trace: "retain-on-failure" },
   webServer: managed ? [
     {
