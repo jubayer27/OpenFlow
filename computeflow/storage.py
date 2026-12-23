@@ -224,6 +224,14 @@ class Store:
             row.request_id = request_id
             session.commit()
 
+    def release_chat_claim(self, key_hash: str) -> None:
+        """Free a key whose request was refused before one was created, so nothing was sent."""
+        with Session(self.engine) as session:
+            row = session.get(ChatIdempotencyRow, key_hash)
+            if row is not None and row.request_id is None:
+                session.delete(row)
+                session.commit()
+
     def finish_chat(self, key_hash: str, response: dict) -> None:
         with Session(self.engine) as session:
             row = session.get(ChatIdempotencyRow, key_hash)

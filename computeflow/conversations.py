@@ -303,6 +303,30 @@ def prepare(store: Store, conversation: str, request: TurnInput, validate=None) 
     return body
 
 
+def discard_undispatched(store: Store, conversation: str, turn_id: str) -> bool:
+    """Take back the newest turn when it was refused before any request existed.
+
+    A turn that owns an idempotency claim may have reached a provider, so it stays.
+    The revision returns to its earlier value because the content is that revision's again.
+    """
+    key_hash = hashlib.sha256(key_for(conversation, turn_id).encode()).hexdigest()
+    with Session(store.engine) as session:
+        row = session.get(ConversationRow, conversation)
+        if row is None or session.get(ChatIdempotencyRow, key_hash) is not None:
+            return False
+        turns = json.loads(row.data_json)["turns"]
+        if not turns or turns[-1]["id"] != turn_id:
+            return False
+        changed = session.execute(update(ConversationRow).where(
+            ConversationRow.id == conversation, ConversationRow.revision == row.revision,
+        ).values(revision=row.revision - 1, data_json=json.dumps({"turns": turns[:-1]})))
+        if changed.rowcount != 1:
+            session.rollback()
+            return False
+        session.commit()
+        return True
+
+
 def record_task_edit(
     store: Store,
     conversation: str,

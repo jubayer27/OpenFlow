@@ -14,7 +14,8 @@ import FlowVisualizer from "./flow-visualizer";
 type ProviderScope = "local" | "zero_price" | "cloud_and_local";
 type Options = { history_pairs?: number; provider_scope?: ProviderScope; mode: "mock" | "live"; policy?: string; routing_priority: string; max_cost_usd?: string; max_model_calls: number; max_latency_ms?: number; wrap_up?: boolean; escalate_on_low_confidence?: boolean };
 type Turn = { id: string; content: string; status: string; request_id: string | null; result: Result | null;
-  omitted_turns: number; body: { model: string; max_tokens: number; computeflow: Options } };
+  omitted_turns: number; body: { model: string; max_tokens: number; computeflow: Options;
+    messages?: { content: string | { type: string; image_url?: { url: string } | null }[] | null }[] } };
 type Conversation = { id: string; revision: number; turns: Turn[]; created_at: string };
 type Summary = Pick<Conversation, "id" | "created_at"> & { title?: string | null; turn_count?: number };
 
@@ -24,12 +25,23 @@ function providerMessage(code: string) {
     provider_http_404: "The provider could not find this model endpoint. Check the complete model ID in Connections or select a different Target model in Options.",
     provider_auth_rejected: "The provider rejected this API key. Check or replace the credential in Connections.",
     provider_rate_limited: "The provider's rate limit or free quota was reached. Check your account limits before another attempt; this call is not automatically retried.",
+    provider_stream_incomplete: "The provider's reply was cut off before its final usage report, so OpenFlow did not keep the partial answer. Usage is unknown and its reservation is held.",
+    provider_stream_error: "The provider reported an error partway through its reply, so OpenFlow did not keep the partial answer. Usage is unknown and its reservation is held.",
+    unsupported_provider_response: "The provider stopped without a usable answer, for example because of its own safety filter.",
     provider_timeout_usage_unknown: "The provider timed out and usage is unknown. The reservation is retained; inspect the request before retrying.",
     provider_configuration_unavailable: "The saved provider or credential is unavailable. Check Connections and the local server's credential vault.",
     provider_model_substitution_unverified: "The provider returned a different model identity. The response was stopped rather than accepting an unverified substitution.",
     provider_prompt_truncated: "The local runtime truncated the prompt below its expected token length, so OpenFlow stopped rather than returning a partial-context answer. Shorten history or choose a larger-context model.",
   };
   return messages[code] || `Provider request failed (${code}). Inspect the saved request for details.`;
+}
+
+const isPending = (turn: Turn) => !turn.result && turn.status !== "failed";
+
+/** Images saved with a turn; a retry must send the same content as the original. */
+function turnImages(turn: Turn) {
+  const last = turn.body.messages?.at(-1)?.content;
+  return Array.isArray(last) ? last.flatMap(part => part.image_url ? [part.image_url.url] : []) : [];
 }
 
 function turnCost(result: Result) {
@@ -110,7 +122,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
   const selected = useRef<string | null>(null);
   const modeTouched = useRef(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const pending = conversation?.turns.find(t => !t.result);
+  const pending = conversation?.turns.find(isPending);
   const costs = conversationCosts(conversation?.turns ?? []);
   const eligibleModels = modelsList.filter(model => {
     if (!model.enabled || model.synthetic !== (mode === "mock")) return false;
@@ -242,7 +254,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
       }
       const id = activeConv.id;
       const body = retry ? { turn_id: retry.id, revision: activeConv.turns.indexOf(retry),
-        content: retry.content, model: retry.body.model, max_tokens: retry.body.max_tokens,
+        content: retry.content, ...(turnImages(retry).length > 0 ? { images: turnImages(retry) } : {}), model: retry.body.model, max_tokens: retry.body.max_tokens,
         computeflow: retry.body.computeflow } : {
         turn_id: crypto.randomUUID(), revision: activeConv.revision, content: originalContent,
         ...(attachedImages.length > 0 ? { images: attachedImages } : {}),
@@ -251,7 +263,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
           max_model_calls: policy === "bard-sr-v1" ? 6 : (escalateLowConfidence || policy.startsWith("compound-") || policy === "openflow-v1.1") ? 2 : 1,
           max_latency_ms: mode === "live" ? 120000 : 30000,
           ...(compactHistory ? { history_pairs: 4 } : {}),
-          ...(mode === "live" ? { max_cost_usd: cap, provider_scope: providerScope } : {}),
+          ...(mode === "live" ? { max_cost_usd: needsPaidCap ? cap : "0", provider_scope: providerScope } : {}),
           ...(mode === "live" && wrapUp ? { wrap_up: true } : {}),
           ...(escalateLowConfidence ? { escalate_on_low_confidence: true } : {}) },
       };
@@ -359,7 +371,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
             <div className="chat-answer-head"><strong>{t.result?.synthetic ? "Demo response" : "Assistant"}</strong>
               {t.result?.answer && <button type="button" className="copy-btn" onClick={() => void copyAnswer(t.id, t.result?.answer || "")}>{copiedId === t.id ? <><Check size={12} />Copied</> : <><Copy size={12} />Copy answer</>}</button>}
             </div>
-            {t.result?.synthetic ? <><p>Your message was saved. This is a demo, so no language model was called.</p><p className="small-copy">Choose a connected model to get a generated answer.</p></> : t.result?.status === "provider_failed" ? <p className="notice error" role="status">Provider call failed on {t.result.final_plan?.model_id || t.result.initial_plan?.model_id || "model"} ({t.result.stop_reason.replaceAll("_", " ")}). Check your API key / model ID in Connections, or pick another model in Options.</p> : t.result?.answer ? <MarkdownView text={t.result.answer} /> : <p>{t.result ? "No answer returned." : "Thinking and checking your response…"}</p>}
+            {t.result?.synthetic ? <><p>Your message was saved. This is a demo, so no language model was called.</p><p className="small-copy">Choose a connected model to get a generated answer.</p></> : t.result?.status === "provider_failed" ? <p className="notice error" role="status">Provider call failed on {t.result.final_plan?.model_id || t.result.initial_plan?.model_id || "model"} ({t.result.stop_reason.replaceAll("_", " ")}). Check your API key / model ID in Connections, or pick another model in Options.</p> : t.result?.answer ? <MarkdownView text={t.result.answer} /> : <p>{t.result ? "No answer returned." : isPending(t) ? "Thinking and checking your response…" : "This message was interrupted before an answer was saved. Its usage is unknown. You can send it again as a new message."}</p>}
             {t.result?.stop_reason.startsWith("insufficient_budget_for_quality_floor") && <p className="notice" role="status">This experimental BARD-SR policy could not meet its configured quality floor, so no model was called. Choose Single-call adaptive in Options, or Compound chat above for model-planned subtasks.</p>}
             {t.result?.provider_error && <p className="notice error" role="alert">{providerMessage(t.result.provider_error)}</p>}
             {t.result && t.result.status !== "provider_failed" && !t.result.answer && t.result.final_plan && !t.result.provider_error && <p className="notice">No final text was returned. Check the output cap and request receipt; a reasoning model can exhaust its allowance before answering.</p>}
@@ -388,8 +400,8 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
               {t.request_id && <Link className="text-link" href={`/requests/${t.request_id}`}>Inspect saved request</Link>}
             </details>
             {t.request_id && <details className="chat-receipt"><summary>Full trace</summary><FlowVisualizer requestId={t.request_id} prompt={t.content} answer={t.result?.answer ?? null} defaultOpen={false} /></details>}
-            {t.request_id && <RouteDetails><ChatPacketCanvas requestId={t.request_id} prompt={t.content} answer={t.result?.answer||null} pending={!t.result} synthetic={t.body.computeflow.mode==="mock"} /></RouteDetails>}
-            {!t.result && <div className="button-row"><button className="button secondary" disabled={busy} onClick={() => void send(t)}>Recover original turn</button>
+            {t.request_id && <RouteDetails><ChatPacketCanvas requestId={t.request_id} prompt={t.content} answer={t.result?.answer||null} pending={isPending(t)} synthetic={t.body.computeflow.mode==="mock"} /></RouteDetails>}
+            {isPending(t) && <div className="button-row"><button className="button secondary" disabled={busy} onClick={() => void send(t)}>Recover original turn</button>
               {t.request_id && <button className="button secondary" onClick={() => {
                 void api(`/v1/requests/${t.request_id}/cancel`, {}).catch(e => setError(e.message));
               }}>Cancel request</button>}

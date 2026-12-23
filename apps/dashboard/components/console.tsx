@@ -169,7 +169,7 @@ function Overview() {
     {connections.data && (live.length ? <section className="setup-status" aria-label="Setup status">
       <div><span>Local models</span><strong>{localModels || "None"}</strong></div>
       <div><span>Cloud</span><strong>{cloudNames.join(", ") || "None"}</strong></div>
-      <div><span>Monthly Chat limit</span><strong>{month ? `${usd(month.remaining_micro_usd, 2)} left of ${usd(month.cap_micro_usd, 2)}` : "Not set"}</strong></div>
+      <div><span>Monthly limit</span><strong>{month ? `${usd(month.remaining_micro_usd, 2)} left of ${usd(month.cap_micro_usd, 2)}` : "Not set"}</strong></div>
       <Link href="/setup" className="text-link">Change setup <ArrowRight size={14} /></Link>
     </section> : <section className="setup-status setup-needed" aria-label="Setup status">
       <div><strong>Connect a model to get started</strong><span>Quick setup finds local models or adds a cloud provider.</span></div>
@@ -383,7 +383,7 @@ function Evidence() {
 function Settings() {
   return <div className="settings-page">
     <section className="card padded"><h2>Quick setup</h2><p className="small-copy">Find new local models, add a cloud provider or change your limit.</p><Link className="button secondary" href="/setup">Open quick setup</Link></section>
-    <section className="card padded"><h2>Monthly Chat limit</h2><LimitSettings /></section>
+    <section className="card padded"><h2>Monthly limit</h2><LimitSettings /></section>
     <section className="card padded"><h2>Your data</h2>{[
       ["Conversations and results", "Stored in a database on this computer."],
       ["API keys", "Encrypted on this computer. They are never shown again after you save them."],

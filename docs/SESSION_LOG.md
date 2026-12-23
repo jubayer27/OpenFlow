@@ -328,3 +328,13 @@
 - Built `scripts/train_local_brain.py` for Stage 1 LoRA SFT + Stage 2 Signed-Gain DPO training (`transformers`, `peft`, `trl`) and Ollama `Modelfile` export, documented in `docs/LOCAL_BRAIN_BARD_SR.md`.
 - Verification: `pytest tests/test_local_brain.py tests/test_compound.py tests/test_task_router.py tests/test_api.py tests/test_runtime.py` — 34 passed; `ruff check` — 0 errors. No synthetic datasets generated on disk, no paid calls or spend.
 - Exact next task: import the user's selected open-source dataset (`withmartian/routerbench` / `NPULH/LLMRouterBench` / `microsoft/TaskBench`) via `scripts/train_local_brain.py` and run LoRA SFT + Signed-Gain DPO training.
+
+## 2026-12-23 — CF-176 system audit fixes
+
+- Owner asked for system errors and then for fixes ("do both"). Work is on branch `claude/fix-system-errors` from `main` at 1aff286. No pull request, deployment, hosted call or spending.
+- Accounting changes: `Allowance.configure` updates the current month and day scopes; a cap below the held amount reads over cap and admits nothing. Proxy streams settle inside the upstream task. A stream without its final event returns `provider_stream_incomplete` or `provider_stream_error` with unknown usage, and an early stop by OpenFlow no longer reports running totals as final usage. These last two change `live_provider.py` and `workflow_proxy.py` behaviour that studies also use; no saved study record was edited or re-run.
+- Kept on purpose: a 401 or 429 is still unknown usage, as `tests/test_connections.py` requires. The dashboard now names the reason and offers Not charged, Count as spent and Save real cost.
+- Compound workflow: `GET /v1/workflows/unresolved` and `POST /v1/workflows/{id}/reconcile` count unknown calls at their full reservation. Unknown usage on local models stays recorded but no longer blocks the next run.
+- Proxy: `temperature`, `top_p`, `stop`, `response_format` and a named `tool_choice` are applied; settings a provider cannot take return 400 before any reservation; other fields are listed in `openflow.ignored_parameters`.
+- Verification: 604 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 40 managed browser tests, Ruff, typecheck and the production build passed on Linux. The new tests were also run against the unfixed code, where those for errors 1 to 10 and 12 failed; error 11 was wording only.
+- Exact next task: owner review of the branch, then one real local Ollama chat and one Compound workflow on macOS before merging.

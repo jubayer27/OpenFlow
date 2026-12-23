@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
@@ -41,6 +41,7 @@ from computeflow.contracts import (
     ExecuteRequest,
     ExecuteResult,
     ExperimentConfig,
+    ModelDescriptor,
     PolicyConfig,
     Usage,
     count_message_images,
@@ -554,6 +555,11 @@ def reserve_chat_allowance(request: ChatCompletionRequest) -> str | None:
     options = request.computeflow
     if options.mode != "live" or not options.max_cost_usd:
         return None
+    if options.provider_scope in {"local", "zero_price"} and not any(
+        model.enabled and (model.input_micro_usd_per_1k or model.output_micro_usd_per_1k)
+        for model in scoped_models(options)
+    ):
+        return None  # a leftover USD cap does not make free models cost money
     allowance = get_allowance()
     if allowance.settings() is None:
         return None
@@ -584,13 +590,26 @@ def context_preview(request: ChatCompletionRequest) -> str:
     return " ".join(text.split())[:60] or "turn"
 
 
-def submit_with_allowance(allowance_action: str | None, request: ExecuteRequest, **kwargs):
+def chat_payload_hash(request: ChatCompletionRequest) -> str:
+    """Identify a turn by its content. How the reply is delivered must not block a retry."""
+    return hash_json(request.model_copy(update={"stream": False}).model_dump(mode="json"))
+
+
+def submit_with_allowance(
+    allowance_action: str | None,
+    request: ExecuteRequest,
+    *,
+    claimed_key: str | None = None,
+    **kwargs,
+):
     """Submit a turn and settle its allowance reservation when the turn finishes."""
     try:
         request_id, task = submit(request, **kwargs)
     except BaseException:
         if allowance_action is not None:
             get_allowance().release_unsent(allowance_action)
+        if claimed_key is not None:
+            get_store().release_chat_claim(claimed_key)
         raise
     if allowance_action is not None:
         allowance = get_allowance()
@@ -599,13 +618,14 @@ def submit_with_allowance(allowance_action: str | None, request: ExecuteRequest,
             if done.cancelled() or done.exception() is not None:
                 allowance.settle(allowance_action, None)
                 return
-            budget = done.result().budget
+            result = done.result()
+            budget = result.budget
             if budget.get("model_calls", 1) == 0:
                 allowance.release_unsent(allowance_action)
             elif budget.get("usage_status") == "known" and budget.get("consumed_micro_usd") is not None:
                 allowance.settle(allowance_action, int(budget["consumed_micro_usd"]))
             else:
-                allowance.settle(allowance_action, None)
+                allowance.settle(allowance_action, None, reason=getattr(result, "provider_error", None))
 
         task.add_done_callback(settle)
     return request_id, task
@@ -623,7 +643,7 @@ async def chat_completions_endpoint(
         if not idempotency_key.isascii() or not all(33 <= ord(c) <= 126 for c in idempotency_key):
             raise HTTPException(status_code=422, detail="Use a visible ASCII Idempotency-Key")
         key_hash = hashlib.sha256(idempotency_key.encode()).hexdigest()
-        payload_hash = hash_json(request.model_dump(mode="json"))
+        payload_hash = chat_payload_hash(request)
         # Lookups happen before current catalog checks so old results survive model disabling.
         # Validation and claim insertion are separated below to avoid consuming invalid requests.
         if get_store().has_chat_key(key_hash):
@@ -643,7 +663,10 @@ async def chat_completions_endpoint(
 
     if not request.stream:
         request_id, task = submit_with_allowance(
-            allowance_action, execution, initial_output_allowance=request.max_tokens
+            allowance_action,
+            execution,
+            claimed_key=key_hash,
+            initial_output_allowance=request.max_tokens,
         )
         if key_hash is not None:
             get_store().link_chat(key_hash, request_id)
@@ -665,6 +688,7 @@ async def chat_completions_endpoint(
     request_id, task = submit_with_allowance(
         allowance_action,
         execution,
+        claimed_key=key_hash,
         initial_output_allowance=request.max_tokens,
         stream=True,
         on_delta=on_delta,
@@ -737,25 +761,32 @@ async def chat_completions_endpoint(
     )
 
 
+def scoped_models(options: ChatComputeOptions) -> tuple[ModelDescriptor, ...]:
+    """Catalog models a turn may use under its provider scope."""
+    store = get_store()
+    models = catalog(store, options.mode)
+    scope = options.provider_scope if options.mode == "live" else None
+    if scope in {"local", "cloud_planner"}:
+        local_providers = {provider["id"] for provider in list_connections(store) if provider["local"]}
+        return tuple(model for model in models if (model.provider in local_providers) == (scope == "local"))
+    if scope == "zero_price":
+        return tuple(
+            model for model in models
+            if model.input_micro_usd_per_1k == 0 and model.output_micro_usd_per_1k == 0
+        )
+    return models
+
+
 def chat_execution(request: ChatCompletionRequest) -> ExecuteRequest:
     options = request.computeflow
     if options.mode == "live" and options.max_cost_usd is None:
         raise HTTPException(
             status_code=422, detail="Live chat completions require a finite max_cost_usd"
         )
-    store = get_store()
-    models = catalog(store, options.mode)
     scope = options.provider_scope if options.mode == "live" else None
     if scope in {"cloud_and_local", "cloud_planner"} and not options.max_cost_usd:
         raise HTTPException(status_code=422, detail="Cloud and local routing requires a positive USD cap")
-    if scope in {"local", "cloud_planner"}:
-        local_providers = {provider["id"] for provider in list_connections(store) if provider["local"]}
-        models = tuple(model for model in models if (model.provider in local_providers) == (scope == "local"))
-    elif scope == "zero_price":
-        models = tuple(
-            model for model in models
-            if model.input_micro_usd_per_1k == 0 and model.output_micro_usd_per_1k == 0
-        )
+    models = scoped_models(options)
 
     preferred_initial_model_id: str | None = None
     if request.model == "computeflow/auto":
@@ -1117,9 +1148,22 @@ def read_conversation(conversation_id: str) -> dict:
     return conversations.public_view(conversations.get(get_store(), conversation_id))
 
 
+@contextmanager
+def discard_if_refused(conversation_id: str, turn_id: str):
+    """A turn refused before dispatch must not stay pending and lock its conversation."""
+    try:
+        yield
+    except HTTPException:
+        conversations.discard_undispatched(get_store(), conversation_id, turn_id)
+        raise
+
+
 async def _send_turn(conversation_id: str, request: conversations.TurnInput) -> dict:
     body = conversations.prepare(get_store(), conversation_id, request, validate=chat_execution)
-    await chat_completions_endpoint(body, conversations.key_for(conversation_id, request.turn_id))
+    with discard_if_refused(conversation_id, request.turn_id):
+        await chat_completions_endpoint(
+            body, conversations.key_for(conversation_id, request.turn_id)
+        )
     return conversations.get(get_store(), conversation_id)
 
 
@@ -1136,7 +1180,7 @@ async def send_turn_stream(
     stream_body = body.model_copy(update={"stream": True})
     idem_key = conversations.key_for(conversation_id, request.turn_id)
     key_hash = hashlib.sha256(idem_key.encode()).hexdigest()
-    payload_hash = hash_json(stream_body.model_dump(mode="json"))
+    payload_hash = chat_payload_hash(stream_body)
 
     if get_store().has_chat_key(key_hash):
         _, claim = get_store().claim_chat(key_hash, payload_hash)
@@ -1152,8 +1196,9 @@ async def send_turn_stream(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    execution = chat_execution(stream_body)
-    allowance_action = reserve_chat_allowance(stream_body)
+    with discard_if_refused(conversation_id, request.turn_id):
+        execution = chat_execution(stream_body)
+        allowance_action = reserve_chat_allowance(stream_body)
     claimed, claim = get_store().claim_chat(key_hash, payload_hash)
     if not claimed:
         if allowance_action is not None:
@@ -1175,13 +1220,15 @@ async def send_turn_stream(
     async def on_delta(chunk: str) -> None:
         await delta_queue.put(chunk)
 
-    request_id, task = submit_with_allowance(
-        allowance_action,
-        execution,
-        initial_output_allowance=stream_body.max_tokens,
-        stream=True,
-        on_delta=on_delta,
-    )
+    with discard_if_refused(conversation_id, request.turn_id):
+        request_id, task = submit_with_allowance(
+            allowance_action,
+            execution,
+            claimed_key=key_hash,
+            initial_output_allowance=stream_body.max_tokens,
+            stream=True,
+            on_delta=on_delta,
+        )
     get_store().link_chat(key_hash, request_id)
     created = int(datetime.fromisoformat(get_store().get(request_id)["created_at"]).timestamp())
 
@@ -1403,6 +1450,22 @@ async def start_workflow(request: WorkflowRequest):
         return get_workflows().start(request)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.get("/v1/workflows/unresolved")
+def unresolved_workflow_runs() -> dict:
+    """Earlier runs whose usage is unknown and that hold back a new run."""
+    return {"runs": get_workflows().unresolved()}
+
+
+@app.post("/v1/workflows/{request_id}/reconcile")
+def reconcile_workflow(request_id: str) -> dict:
+    """Count each unknown call of a stopped run at its full reservation."""
+    try:
+        settled = get_workflows().settle_at_reservation(request_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"request_id": request_id, "settled_calls": settled, "runs": get_workflows().unresolved()}
 
 
 @app.get("/v1/workflows/{request_id}")

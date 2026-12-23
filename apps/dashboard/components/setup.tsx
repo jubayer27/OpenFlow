@@ -70,7 +70,7 @@ export default function Setup() {
         <button type="button" className={`button ${cloud.length ? "primary" : "secondary"}`} onClick={() => go(2)}>{cloud.length ? "Continue" : "Continue without cloud"} <ArrowRight size={15} /></button></div></>}
 
     {step === 2 && <form onSubmit={e => { e.preventDefault(); void saveLimit(); }}><h2 ref={heading} tabIndex={-1}>Set a monthly limit</h2>
-      <p className="setup-lead">Paid Chat messages stop at this amount each month. Tasks and workflows have their own limit for each run. Local models do not count.</p>
+      <p className="setup-lead">Paid Chat messages and Tasks stop at this amount each month. Each paid message or task also has its own limit. Local models do not count.</p>
       <label className="setup-limit">Monthly limit in USD<input type="number" min="0" max="2000" step="0.01" required value={limit} onChange={e => setLimit(e.target.value)} /></label>
       <p className="small-copy">Limits use the prices you entered, so your provider&apos;s bill can differ.</p>
       <div className="setup-actions"><button type="button" className="text-button" onClick={() => go(1)}>Back</button>
@@ -81,7 +81,7 @@ export default function Setup() {
       <dl className="setup-summary">
         <div><dt>Local models</dt><dd>{local.length ? local.reduce((n, p) => n + p.models.length, 0) : "Not connected"}</dd></div>
         <div><dt>Cloud</dt><dd>{cloud.length ? cloud.map(p => p.name).join(", ") : "Not connected"}</dd></div>
-        <div><dt>Monthly Chat limit</dt><dd>{allowance?.month ? `$${(allowance.month.cap_micro_usd / 1e6).toFixed(2)}` : "Not set"}</dd></div>
+        <div><dt>Monthly limit</dt><dd>{allowance?.month ? `$${(allowance.month.cap_micro_usd / 1e6).toFixed(2)}` : "Not set"}</dd></div>
       </dl>
       <p className="small-copy">You can change all of this in Connections and Settings.</p>
       <div className="setup-actions"><button type="button" className="text-button" onClick={() => go(2)}>Back</button>

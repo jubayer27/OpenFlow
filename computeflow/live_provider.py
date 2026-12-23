@@ -40,7 +40,7 @@ from computeflow.contracts import (
     Usage,
     message_text,
 )
-from computeflow.generation import current_settings
+from computeflow.generation import current_call_options, current_settings
 from computeflow.planner import with_billed_cost
 from computeflow.provider import ProviderObservation
 from computeflow.storage import ProviderConnectionRow, Store
@@ -199,6 +199,31 @@ def _safe_reported_model(reported_model: Any, key: str) -> str | None:
     ):
         return reported_model
     return None
+
+
+# A provider may answer an alias with the dated version behind it, for example
+# gpt-4o-mini -> gpt-4o-mini-2024-07-18 or claude-3-5-haiku-latest -> claude-3-5-haiku-20241022.
+_DATED_VERSION = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})")
+_GEMINI_VERSION = re.compile(r"-\d{3}")
+
+
+def _same_model(
+    reported: Any, requested: str | None, *, local: bool = False, gemini: bool = False
+) -> bool:
+    """True for the requested model or a pinned version of the requested alias; nothing else."""
+    if not isinstance(reported, str) or not requested:
+        return False
+    if reported == requested:
+        return True
+    if local:
+        return reported.removesuffix(":latest") == requested.removesuffix(":latest")
+    base = requested.removesuffix("-latest")
+    if not reported.startswith(base):
+        return False
+    version = reported[len(base):]
+    return bool(
+        _DATED_VERSION.fullmatch(version) or (gemini and _GEMINI_VERSION.fullmatch(version))
+    )
 
 
 def _http_error_code(status_code: int) -> str:
@@ -445,6 +470,17 @@ async def _generate_openai_compatible(
         if not (model.provider_model_id or "").startswith("nvidia/nemotron-3"):
             return ProviderObservation(None, None, "error", "unsupported_thinking_configuration")
         payload["chat_template_kwargs"] = {"enable_thinking": settings.enable_thinking}
+    call = current_call_options()
+    if call.temperature is not None:
+        payload["temperature"] = call.temperature
+    if call.top_p is not None:
+        payload["top_p"] = call.top_p
+    if call.stop:
+        payload["stop"] = list(call.stop)
+    if call.response_format is not None:
+        payload["response_format"] = call.response_format.model_dump(exclude_none=True)
+    if tools and call.named_tool is not None:
+        payload["tool_choice"] = call.named_tool.model_dump()
     if config["kind"] == "openrouter":
         payload["provider"] = {"allow_fallbacks": False, "require_parameters": True}
     if config.get("kind") == "ollama":
@@ -472,6 +508,7 @@ async def _generate_openai_compatible(
                 tool_buf: dict[int, dict[str, str]] = {}
                 reported_model: str | None = None
                 finish: str | None = None
+                saw_done = False
                 total_bytes = 0
                 guard = (
                     StreamBudgetGuard(
@@ -491,6 +528,7 @@ async def _generate_openai_compatible(
                         continue
                     raw_data = stripped[5:].strip()
                     if raw_data == "[DONE]":
+                        saw_done = True
                         break
                     ev = json.loads(raw_data)
                     if isinstance(ev.get("model"), str):
@@ -544,18 +582,7 @@ async def _generate_openai_compatible(
                     ):
                         break
                 safe_model = _safe_reported_model(reported_model, key)
-                identity_match = (
-                    reported_model is not None
-                    and (
-                        reported_model == model.provider_model_id
-                        or (
-                            is_local
-                            and reported_model.removesuffix(":latest")
-                            == (model.provider_model_id or "").removesuffix(":latest")
-                        )
-                    )
-                )
-                if not identity_match:
+                if not _same_model(reported_model, model.provider_model_id, local=is_local):
                     return ProviderObservation(
                         None, None, "error", "provider_model_substitution_unverified", safe_model
                     )
@@ -573,11 +600,16 @@ async def _generate_openai_compatible(
                 if guard is not None and guard.preempted:
                     return ProviderObservation(
                         joined,
-                        usage,
+                        # Counts sent before the finish are running totals, not final usage.
+                        usage if finish is not None else None,
                         "length",
                         error="stream_preempted_budget_cap",
                         reported_model_id=safe_model,
                         tool_calls=parsed_tools,
+                    )
+                if finish is None and not saw_done:
+                    return ProviderObservation(
+                        None, None, "error", "provider_stream_incomplete", safe_model
                     )
                 finish_norm = finish or ("tool_calls" if parsed_tools else "stop")
                 if finish_norm not in ("stop", "length", "tool_calls"):
@@ -604,13 +636,7 @@ async def _generate_openai_compatible(
                 usage = Usage(input_tokens=p_eval, output_tokens=c_eval, reasoning_tokens=0)
         reported_model = data.get("model")
         safe_model = _safe_reported_model(reported_model, key)
-        identity_match = reported_model == model.provider_model_id or (
-            is_local
-            and isinstance(reported_model, str)
-            and reported_model.removesuffix(":latest")
-            == (model.provider_model_id or "").removesuffix(":latest")
-        )
-        if not identity_match:
+        if not _same_model(reported_model, model.provider_model_id, local=is_local):
             return ProviderObservation(
                 None, None, "error", "provider_model_substitution_unverified", safe_model
             )
@@ -736,6 +762,15 @@ async def _generate_anthropic(
             payload["tool_choice"] = {"type": "any"}
         elif tool_choice == "auto":
             payload["tool_choice"] = {"type": "auto"}
+    call = current_call_options()
+    if call.temperature is not None:
+        payload["temperature"] = call.temperature
+    if call.top_p is not None:
+        payload["top_p"] = call.top_p
+    if call.stop:
+        payload["stop_sequences"] = list(call.stop)
+    if tools and call.named_tool is not None:
+        payload["tool_choice"] = {"type": "tool", "name": call.named_tool.function.name}
 
     headers = {
         "x-api-key": key,
@@ -756,6 +791,8 @@ async def _generate_anthropic(
                 tool_buf: dict[int, dict[str, str]] = {}
                 reported_model: str | None = None
                 stop_reason: str | None = None
+                final_usage = False
+                stream_failed = False
                 in_tok: int | None = None
                 out_tok: int | None = None
                 cache_create_tok = 0
@@ -824,6 +861,9 @@ async def _generate_anthropic(
                             tool_buf[idx]["arguments"] += pjson
                             if guard is not None and guard.observe(tool_args_piece=pjson):
                                 break
+                    elif etype == "error":
+                        stream_failed = True
+                        break
                     elif etype == "message_delta":
                         d = ev.get("delta") or {}
                         if d.get("stop_reason"):
@@ -831,9 +871,11 @@ async def _generate_anthropic(
                         u = ev.get("usage") or {}
                         if isinstance(u.get("output_tokens"), int):
                             out_tok = u["output_tokens"]
+                            final_usage = True
                             if guard is not None and guard.observe(reported_output_tokens=out_tok):
                                 break
-                if in_tok is not None and out_tok is not None:
+                # message_start carries only a starting output count; message_delta has the total.
+                if final_usage and in_tok is not None and out_tok is not None:
                     usage = _normalized_anthropic_usage(
                         {
                             "input_tokens": in_tok,
@@ -843,7 +885,11 @@ async def _generate_anthropic(
                         }
                     )
                 safe_model = _safe_reported_model(reported_model, key)
-                if reported_model != model.provider_model_id:
+                if stream_failed:
+                    return ProviderObservation(
+                        None, None, "error", "provider_stream_error", safe_model
+                    )
+                if not _same_model(reported_model, model.provider_model_id):
                     return ProviderObservation(
                         None, None, "error", "provider_model_substitution_unverified", safe_model
                     )
@@ -867,7 +913,15 @@ async def _generate_anthropic(
                         tool_calls=parsed_tools,
                     )
                 finish_map = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "tool_calls"}
-                finish_norm = finish_map.get(stop_reason or "end_turn", "stop")
+                if stop_reason is None:
+                    return ProviderObservation(
+                        None, None, "error", "provider_stream_incomplete", safe_model
+                    )
+                finish_norm = finish_map.get(stop_reason)
+                if finish_norm is None:
+                    return ProviderObservation(
+                        None, usage, "error", "unsupported_provider_response", safe_model
+                    )
                 return ProviderObservation(
                     "".join(chunks) if chunks else None,
                     usage,
@@ -885,7 +939,7 @@ async def _generate_anthropic(
         usage = _normalized_anthropic_usage(data.get("usage"))
         reported_model = data.get("model")
         safe_model = _safe_reported_model(reported_model, key)
-        if reported_model != model.provider_model_id:
+        if not _same_model(reported_model, model.provider_model_id):
             return ProviderObservation(
                 None, None, "error", "provider_model_substitution_unverified", safe_model
             )
@@ -1009,6 +1063,22 @@ async def _generate_gemini(
             payload["toolConfig"] = {"functionCallingConfig": {"mode": "ANY"}}
         elif tool_choice == "none":
             payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+    call = current_call_options()
+    if call.temperature is not None:
+        payload["generationConfig"]["temperature"] = call.temperature
+    if call.top_p is not None:
+        payload["generationConfig"]["topP"] = call.top_p
+    if call.stop:
+        payload["generationConfig"]["stopSequences"] = list(call.stop)
+    if call.response_format is not None and call.response_format.type == "json_object":
+        payload["generationConfig"]["responseMimeType"] = "application/json"
+    if tools and call.named_tool is not None:
+        payload["toolConfig"] = {
+            "functionCallingConfig": {
+                "mode": "ANY",
+                "allowedFunctionNames": [call.named_tool.function.name],
+            }
+        }
 
     model_path = (model.provider_model_id or "").removeprefix("models/")
     action = "streamGenerateContent?alt=sse" if stream else "generateContent"
@@ -1027,7 +1097,8 @@ async def _generate_gemini(
                 chunks: list[str] = []
                 tool_calls: list[ToolCall] = []
                 reported_model: str | None = None
-                finish: str = "stop"
+                raw_finish: str | None = None
+                stream_failed = False
                 total_bytes = 0
                 guard = (
                     StreamBudgetGuard(
@@ -1046,15 +1117,19 @@ async def _generate_gemini(
                     if not stripped.startswith("data:"):
                         continue
                     ev = json.loads(stripped[5:].strip())
+                    if ev.get("error"):
+                        stream_failed = True
+                        break
                     if isinstance(ev.get("modelVersion"), str):
                         reported_model = ev["modelVersion"]
                     if ev.get("usageMetadata"):
                         usage = _normalized_gemini_usage(ev["usageMetadata"])
+                    if (ev.get("promptFeedback") or {}).get("blockReason"):
+                        raw_finish = "PROMPT_BLOCKED"
                     preempt_now = False
                     for cand in ev.get("candidates") or []:
-                        fr = cand.get("finishReason")
-                        if fr == "MAX_TOKENS":
-                            finish = "length"
+                        if cand.get("finishReason"):
+                            raw_finish = str(cand["finishReason"])
                         content_obj = cand.get("content") or {}
                         for p in content_obj.get("parts") or []:
                             if isinstance(p.get("text"), str) and p["text"]:
@@ -1082,7 +1157,6 @@ async def _generate_gemini(
                                         ),
                                     )
                                 )
-                                finish = "tool_calls"
                                 if guard is not None and guard.observe(
                                     tool_args_piece=str(fc["name"]) + args_json,
                                     reported_output_tokens=usage.output_tokens if usage else None,
@@ -1098,19 +1172,37 @@ async def _generate_gemini(
                     ):
                         break
                 safe_model = _safe_reported_model(reported_model, key)
-                if reported_model is not None and reported_model != model_path:
+                if stream_failed:
+                    return ProviderObservation(
+                        None, None, "error", "provider_stream_error", safe_model
+                    )
+                if reported_model is not None and not _same_model(
+                    reported_model, model_path, gemini=True
+                ):
                     return ProviderObservation(
                         None, None, "error", "provider_model_substitution_unverified", safe_model
                     )
                 if guard is not None and guard.preempted:
                     return ProviderObservation(
                         "".join(chunks) if chunks else None,
-                        usage,
+                        # Counts sent before the finish are running totals, not final usage.
+                        usage if raw_finish is not None else None,
                         "length",
                         error="stream_preempted_budget_cap",
                         reported_model_id=safe_model,
                         tool_calls=tuple(tool_calls),
                     )
+                if raw_finish is None:
+                    return ProviderObservation(
+                        None, None, "error", "provider_stream_incomplete", safe_model
+                    )
+                if raw_finish not in ("STOP", "MAX_TOKENS"):
+                    return ProviderObservation(
+                        None, usage, "error", "unsupported_provider_response", safe_model
+                    )
+                finish = (
+                    "tool_calls" if tool_calls else "length" if raw_finish == "MAX_TOKENS" else "stop"
+                )
                 return ProviderObservation(
                     "".join(chunks) if chunks else None,
                     usage,
@@ -1272,6 +1364,13 @@ async def _generate_ollama_native(
         options["temperature"] = settings.temperature
     if settings.top_p is not None:
         options["top_p"] = settings.top_p
+    call = current_call_options()
+    if call.temperature is not None:
+        options["temperature"] = call.temperature
+    if call.top_p is not None:
+        options["top_p"] = call.top_p
+    if call.stop:
+        options["stop"] = list(call.stop)
     payload: dict[str, Any] = {
         "model": model.provider_model_id,
         "messages": _serialize_openai_messages(prompt, messages),
@@ -1279,6 +1378,9 @@ async def _generate_ollama_native(
         "keep_alive": OLLAMA_DEFAULT_KEEP_ALIVE,
         "options": options,
     }
+    if call.response_format is not None and call.response_format.type != "text":
+        schema = (call.response_format.json_schema or {}).get("schema")
+        payload["format"] = schema if isinstance(schema, dict) else "json"
     if ollama_reasoning_effort is not None:
         payload["think"] = ollama_reasoning_effort != "none"
     url = str(config["base_url"]).rstrip("/").removesuffix("/v1") + "/api/chat"
@@ -1604,11 +1706,19 @@ async def check_connection(store: Store, connection_id: str) -> dict:
 
 
 def _infer_local_tier(model_id: str) -> str:
+    """Tier from the parameter count in the name: up to 4b is small, 20b or more is large."""
     lower = model_id.lower()
-    if any(tok in lower for tok in ("0.5b", "0.6b", "0.8b", "1b", "1.5b", "2b", "3b", "4b", "mini", "nano")):
+    # Whole numbers only, so 32b is not read as 2b. Mixtures such as 8x7b count every expert.
+    sizes = [
+        int(experts or 1) * float(size)
+        for experts, size in re.findall(
+            r"(?<![a-z0-9.])(?:(\d+)x|e)?(\d+(?:\.\d+)?)b(?![a-z0-9])", lower
+        )
+    ]
+    if sizes:
+        return "small" if max(sizes) <= 4 else "large" if max(sizes) >= 20 else "medium"
+    if any(tok in lower for tok in ("mini", "nano")):
         return "small"
-    if any(tok in lower for tok in ("20b", "24b", "27b", "30b", "32b", "70b", "72b", "120b")):
-        return "large"
     return "medium"
 
 

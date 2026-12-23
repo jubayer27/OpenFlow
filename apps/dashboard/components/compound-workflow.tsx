@@ -8,6 +8,7 @@ import WorkflowMap, { WorkflowRun, stepState } from "./workflow-map";
 import PacketCanvas from "./packet-canvas";
 
 type Run = WorkflowRun;
+type Unresolved = { request_id: string; created_at: string; unknown_calls: number; held_tokens: number };
 
 const DEFAULT_PROMPT = "Calculate the total for 12 notebooks at $3 each and 5 pens at $2 each. Then apply a 10% discount to that total. Finally write a short explanation showing the original total, discount and amount due.";
 
@@ -42,6 +43,8 @@ export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView
   const [busy, setBusy] = useState(false);
   const [connectingLocal, setConnectingLocal] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [unresolved, setUnresolved] = useState<Unresolved[]>([]);
+  const [settling, setSettling] = useState(false);
   useEffect(()=>{onBusyChange?.(busy);},[busy,onBusyChange]);
   const generation = useRef(0);
   const mapRef = useRef<HTMLDivElement>(null);
@@ -55,6 +58,17 @@ export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView
       setPool(unique.map(m => m.id));
     });
   }
+  async function loadUnresolved() {
+    setUnresolved((await api<{ runs: Unresolved[] }>("/v1/workflows/unresolved")).runs);
+  }
+  async function settleRun(id: string) {
+    setSettling(true); setError("");
+    try { setUnresolved((await api<{ runs: Unresolved[] }>(`/v1/workflows/${id}/reconcile`, {})).runs); }
+    catch (e) { setError((e as Error).message); }
+    finally { setSettling(false); }
+  }
+  // Refresh when a run stops: its own unknown calls may be what holds back the next one.
+  useEffect(() => { if (!busy) void loadUnresolved().catch(() => { /* Starting a run reports the same problem. */ }); }, [busy]);
   async function connectLocalQuick() {
     setConnectingLocal(true); setError("");
     try {
@@ -164,6 +178,12 @@ export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView
         </label>)}</fieldset>
         <p className="small-copy">Both provider accounts are owner-attested as free quota with no paid fallback. Published/configured token prices are retained separately. Account billing is not independently verified.</p>
       </details>}
+
+      {!busy && unresolved.length > 0 && <div className="notice" role="status">
+        <p>{unresolved.length === 1 ? "An earlier run" : `${unresolved.length} earlier runs`} ended without a usage report, so a new run cannot start yet. Counting it as used keeps its full reservation on record.</p>
+        <ul>{unresolved.map(r => <li key={r.request_id}>{new Date(r.created_at).toLocaleString()} · {r.unknown_calls} call(s) · {r.held_tokens} tokens held{" "}
+          <button type="button" className="button secondary small" disabled={settling} onClick={() => void settleRun(r.request_id)}>Count as used and continue</button></li>)}</ul>
+      </div>}
 
       <div className="cw-run-row">
         <label className="check-label cw-consent"><input type="checkbox" checked={consent} disabled={busy} onChange={e => setConsent(e.target.checked)} />Run on my confirmed free quotas within these limits</label>
