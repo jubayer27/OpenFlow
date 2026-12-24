@@ -33,6 +33,7 @@ def setup_worker(client, kind, price=0, *, vision=False):
         {
             "input_micro_usd_per_1k": price,
             "output_micro_usd_per_1k": price,
+            "cache_write_micro_usd_per_1k": price,
             "supports_vision": vision,
             "output_limit": 2048,
         }

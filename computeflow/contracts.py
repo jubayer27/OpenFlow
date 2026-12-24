@@ -332,6 +332,9 @@ class ModelDescriptor(BaseModel):
     cached_input_micro_usd_per_1k: int | None = Field(default=None, ge=0)
     cache_write_micro_usd_per_1k: int | None = Field(default=None, ge=0)
     extended_cache_write_micro_usd_per_1k: int | None = Field(default=None, ge=0)
+    # The provider may bill cache writes, but the owner has not entered their price. Kept out of
+    # dumps, so that saved catalogs and their checksums do not change.
+    cache_write_price_missing: bool = Field(default=False, exclude=True)
     enabled: bool = True
     supports_schema: bool = False
     supports_tools: bool = False

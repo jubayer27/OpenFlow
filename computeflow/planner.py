@@ -59,9 +59,17 @@ def profile(prompt: str) -> TaskProfile:
 
 
 def max_input_rate(model: ModelDescriptor) -> int:
-    """Highest micro-USD per 1k a single input token can be billed at (CF-168 / CF-174)."""
+    """Highest micro-USD per 1k a single input token can be billed at (CF-168 / CF-174).
+
+    Without a saved cache-write price, a hold assumes the 1.25x that OpenAI and Anthropic list
+    for their standard cache write. The assumption never settles a charge: see `missing_price`.
+    """
+    assumed_write = (
+        (model.input_micro_usd_per_1k * 5 + 3) // 4 if model.cache_write_price_missing else 0
+    )
     return max(
         model.input_micro_usd_per_1k,
+        assumed_write,
         model.cache_write_micro_usd_per_1k or 0,
         model.extended_cache_write_micro_usd_per_1k or 0,
         model.cached_input_micro_usd_per_1k or 0,
@@ -118,10 +126,34 @@ def billed_cost(model: ModelDescriptor, usage: Usage) -> int | None:
     ) // 1000
 
 
+CACHE_WRITE_PRICE_MISSING = "cache_write_price_missing"
+
+
+def missing_price(model: ModelDescriptor, usage: Usage | None) -> str | None:
+    """Why a reported charge cannot be priced: cache writes cost more than plain input.
+
+    A cached read without its own price is not listed here, because the input price bounds it.
+    """
+    if usage is None or usage.reported_cost_micro_usd is not None:
+        return None
+    if not (model.input_micro_usd_per_1k or model.output_micro_usd_per_1k):
+        return None
+    if (usage.cache_write_tokens and model.cache_write_micro_usd_per_1k is None) or (
+        usage.extended_cache_write_tokens and model.extended_cache_write_micro_usd_per_1k is None
+    ):
+        return CACHE_WRITE_PRICE_MISSING
+    return None
+
+
 def with_billed_cost(model: ModelDescriptor, usage: Usage | None) -> Usage | None:
-    """Attach the class-aware cost as the settlement cost when none was reported."""
+    """Attach the class-aware cost as the settlement cost when none was reported.
+
+    Usage with a class that has no saved price becomes unknown, so its hold is kept.
+    """
     if usage is None or not usage.known or usage.reported_cost_micro_usd is not None:
         return usage
+    if missing_price(model, usage):
+        return usage.model_copy(update={"known": False})
     cost = billed_cost(model, usage)
     return usage if cost is None else usage.model_copy(update={"reported_cost_micro_usd": cost})
 

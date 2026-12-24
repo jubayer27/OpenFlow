@@ -42,6 +42,7 @@ from computeflow.planner import (
     estimate_cost,
     estimate_tokens,
     estimate_tool_schema_tokens,
+    missing_price,
     plan,
     profile,
     reservation_input_tokens,
@@ -445,7 +446,9 @@ async def execute(
                 )
                 with patient_http():
                     observation = await asyncio.wait_for(generation, timeout=timeout)
-                last_provider_error = observation.error
+                last_provider_error = observation.error or missing_price(
+                    model, observation.usage
+                )
             except TimeoutError:
                 ledger.settle(action_id, None, model)
                 active_action = None

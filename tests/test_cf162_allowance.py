@@ -293,6 +293,7 @@ def test_per_message_model_choice_escalates_on_low_confidence(tmp_path: Path, mo
             "tier": "small",
             "input_micro_usd_per_1k": 0,
             "output_micro_usd_per_1k": 0,
+            "cache_write_micro_usd_per_1k": None,
             "output_limit": 2048,
         },
         {
@@ -302,6 +303,7 @@ def test_per_message_model_choice_escalates_on_low_confidence(tmp_path: Path, mo
             "tier": "large",
             "input_micro_usd_per_1k": 0,
             "output_micro_usd_per_1k": 0,
+            "cache_write_micro_usd_per_1k": None,
             "output_limit": 2048,
         },
     ]

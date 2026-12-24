@@ -30,6 +30,7 @@ from computeflow.connections import (
     ConnectionConfigError,
     ConnectionCreate,
     ConnectionUpdate,
+    clean_api_key,
     create_connection,
     delete_connection,
     list_connections,
@@ -330,7 +331,7 @@ class ProviderPreview(BaseModel):
 @app.post("/v1/providers/preview")
 async def preview_provider(request: ProviderPreview) -> dict:
     """List the models a key can see. Saves nothing and requests no completion."""
-    key = request.api_key.get_secret_value().strip()
+    key = clean_api_key(request.api_key.get_secret_value())
     if not key or not key.isascii() or not key.isprintable():
         raise HTTPException(status_code=422, detail="Enter a valid API key")
     return await preview_provider_models(request.kind, key)

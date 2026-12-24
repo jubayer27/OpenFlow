@@ -355,3 +355,12 @@
 - Kept on purpose: a 401 or 429 is still unknown usage; the API schema pages stay readable without a key.
 - Verification: 677 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 47 managed browser tests, Ruff, typecheck, the production build and `npm audit` passed on Linux. The official OpenAI Python client 3.76.1 read streamed tool calls and sent a failed paid call once. A copy of 0.3.0 data was backed up and opened by the launcher. Ollama 0.40.25 with qwen3:1.7b answered through Chat and the proxy; that trial showed the 30-second wait was too short for a cold model.
 - Exact next task: owner chooses a license, reviews the pull request, and tries the branch on macOS with their own models.
+
+## 2026-12-24 — CF-179 charges without a saved price
+
+- The check made for the paper reported one more gap in 0.3.1: cache writes were booked at the plain input price when their own price was not saved, and the guided set-up never asked for it. In that report a 0.50 USD monthly limit let through 122 calls that a simulated provider billed at 0.549 USD, while the app showed 0.488 USD. Work is on `claude/cache-write-prices` from `main` at dc9772f, version 0.3.2. No paid or hosted call.
+- Reproduced on dc9772f with the new tests: 20 of 28 failed there, including the one that sends calls until a monthly limit stops them and compares the bill.
+- Behaviour that studies could also use: `with_billed_cost` returns unknown usage when cache-write tokens have no price (before: input price, or the shorter write price for longer writes); Anthropic and Gemini answers now settle at their billing classes instead of the highest saved input rate; `max_input_rate` is 1.25 times the input price for a model from Connections whose cache-write price is missing; a 403 is `provider_permission_denied`, no longer `provider_auth_rejected`. No saved study record was edited or re-run.
+- Not changed: nothing in the app shortens a hold from the text it received, so no stop-string allowance was added. `/v1/allowance/tighten` takes a bound from its caller, and the research module `stateful_reservation.py` sends no stop strings.
+- Verification: 705 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 50 managed browser tests, Ruff, typecheck and the production build passed on Linux.
+- Exact next task: owner reviews the pull request, enters the cache-write price of each saved cloud model, and tries the version on macOS.

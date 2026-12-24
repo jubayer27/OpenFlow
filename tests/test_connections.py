@@ -36,6 +36,7 @@ def connection_config(kind="openrouter"):
                 "output_limit": 1024,
                 "input_micro_usd_per_1k": 1000,
                 "output_micro_usd_per_1k": 1000,
+                "cache_write_micro_usd_per_1k": 1000,
                 "price_source": "https://example.invalid/test-fixture-prices",
                 "price_checked_on": datetime.now(UTC).date().isoformat(),
                 "token_parameter": "max_completion_tokens" if kind == "groq" else "max_tokens",
@@ -517,11 +518,12 @@ def test_provider_preview_lists_models_without_saving_the_key(isolated, monkeypa
             "output_limit": 8192,
             "input_usd_per_million": "0.15",
             "output_usd_per_million": "0.6",
+            "cache_write_usd_per_million": None,
         }
         assert dynamic["input_usd_per_million"] is None
         assert dynamic["output_usd_per_million"] is None
         assert not [p for p in client.get("/v1/providers").json()["providers"] if not p["synthetic"]]
-        for bad in ({**body, "kind": "compatible"}, {**body, "api_key": "line\nbreak"}):
+        for bad in ({**body, "kind": "compatible"}, {**body, "api_key": "line\x00break"}):
             assert client.post("/v1/providers/preview", json=bad).status_code == 422
 
 

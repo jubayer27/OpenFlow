@@ -24,6 +24,8 @@ function providerMessage(code: string) {
   const messages: Record<string,string> = {
     provider_http_404: "The provider could not find this model endpoint. Check the complete model ID in Connections or select a different Target model in Options.",
     provider_auth_rejected: "The provider rejected this API key. Check or replace the credential in Connections.",
+    provider_permission_denied: "The provider knows this API key, but the key has no permission for this model or request. Check the key's permissions and project on the provider's site.",
+    cache_write_price_missing: "The answer arrived, but the provider billed cache writes and this model has no cache-write price. Its cost stays held as unknown. Enter the price in Connections, then settle this turn with its real cost.",
     provider_rate_limited: "The provider's rate limit or free quota was reached. Check your account limits before another attempt; this call is not automatically retried.",
     provider_stream_incomplete: "The provider's reply was cut off before its final usage report, so OpenFlow did not keep the partial answer. Usage is unknown and its reservation is held.",
     provider_stream_error: "The provider reported an error partway through its reply, so OpenFlow did not keep the partial answer. Usage is unknown and its reservation is held.",

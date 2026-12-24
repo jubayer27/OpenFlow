@@ -53,7 +53,7 @@ from sqlalchemy.orm import Session
 from computeflow import live_provider
 from computeflow.adaptive_policy import AdaptiveConformalPolicy, RollingQuantilePolicy
 from computeflow.allowance import Allowance
-from computeflow.connections import LONG_PROMPT_TOKENS, configured_models
+from computeflow.connections import configured_models, long_prompt_tokens
 from computeflow.contracts import (
     ChatMessage,
     ComputeBudget,
@@ -74,6 +74,7 @@ from computeflow.generation import (
 from computeflow.planner import (
     estimate_cost,
     estimate_tool_schema_tokens,
+    missing_price,
     profile,
     reservation_input_tokens,
     token_bound,
@@ -829,13 +830,14 @@ class WorkflowProxy:
             + tool_tokens
             + format_tokens
         )
-        if is_priced(model) and base_input_tokens > LONG_PROMPT_TOKENS:
+        price_step = long_prompt_tokens(model.provider_model_id or "")
+        if is_priced(model) and base_input_tokens > price_step:
             return None, (
                 400,
                 {
                     "error": {
                         "message": f"This prompt could reach {base_input_tokens:,} tokens. Providers "
-                        f"charge more above {LONG_PROMPT_TOKENS:,}, so it is not sent.",
+                        f"charge more above {price_step:,}, so it is not sent.",
                         "type": "invalid_request_error",
                         "code": "context_length_exceeded",
                     }
@@ -1016,7 +1018,7 @@ class WorkflowProxy:
         if not usage_known:
             self._hold_since[action_id] = time.time()
         actual_cost = _cost_of(settle_usage, model) if usage_known else None
-        self._settle_allowance(ctx, actual_cost, reason=obs.error)
+        self._settle_allowance(ctx, actual_cost, reason=obs.error or missing_price(model, obs.usage))
 
         tool_budget_rejected = bool(
             obs.tool_calls and not ledger.reserve_tool(len(obs.tool_calls))
@@ -1382,6 +1384,11 @@ class WorkflowProxy:
             raise ValueError("Provide trusted usage or settle_at_reservation")
         # Price the late usage with the model that was actually reserved, not the pool's first model.
         model = self._priced_model(model_id or plan.model_id)
+        if missing_price(model, usage):
+            raise ValueError(
+                "This model has no cache-write price. Enter it in Connections first, or give the "
+                "cost from the provider's bill."
+            )
         result = ledger.reconcile_uncertain(action_id, usage, model)
         if self.allowance is not None:
             try:
