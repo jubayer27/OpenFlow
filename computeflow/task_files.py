@@ -195,6 +195,18 @@ def _document(raw: bytes) -> str:
     return "\n".join(paragraphs)
 
 
+# Characters shared by files that are only read; a single file gets all of it.
+READING_LIMIT = 7200
+READING_MINIMUM = 1800
+
+
+def _reading_limit(text: str, files: int) -> int:
+    share = READING_LIMIT // max(1, files)
+    # The whole message has a byte limit, and some scripts need three bytes per character.
+    share = share * len(text) // max(1, len(text.encode()))
+    return max(READING_MINIMUM, share)
+
+
 def _excerpt(text: str, prompt: str, limit: int, *, exact: bool = False) -> str:
     if len(text) <= limit:
         return text
@@ -245,7 +257,10 @@ def workspace_context(files: TaskFiles, prompt: str) -> tuple[list[dict], list[s
             text = _text(raw)
         else:
             raise ValueError("Attach text, source, Word DOCX, or an image supported by OpenFlow")
-        limit = chosen_excerpt_limit if chosen else 1800
+        if chosen:
+            limit = chosen_excerpt_limit
+        else:
+            limit = READING_MINIMUM if targets else _reading_limit(text, len(paths))
         excerpts.append(
             {
                 "path": relative,

@@ -192,6 +192,7 @@ def test_native_anthropic_and_gemini_adapters_buffered_streaming_and_unknown_usa
                         "price_checked_on": "2026-11-25",
                         "supports_tools": True,
                         "supports_vision": True,
+                        "max_tokens_per_image": 1600,
                     }
                 ],
             }

@@ -1,30 +1,38 @@
 # Release readiness and research evidence
 
-Current release classification: local, single-process research prototype targeting repository download and self-hosting by one user with multiple provider connections. Compatible adapters are tested offline only; capped live verification remains open. Mock outcomes are synthetic, live model limits/prices are user supplied and unverified. Hosted multiuser use is explicitly outside the first target. No user study has run.
+Updated 2026-12-24 (CF-178, version 0.3.1).
 
-## Acceptance gates
+**Target:** one person runs OpenFlow on their own macOS or Linux computer, with local models and optional cloud accounts. A public or shared deployment is outside this target. Do not expose the dashboard to a network.
 
-| Gate | Acceptance evidence required | Current status / task |
+## Gates for local use
+
+| Gate | Status | Evidence |
 | --- | --- | --- |
-| Offline reliability | Backend invariants, production build, isolated browser checks and hosted CI | Fresh remote clone at 1a29d50: 255 backend and 12 production browser checks, locked installs, typecheck and build pass on macOS. Next 16.4.5 update also passes build/12 browser checks; npm audit reports zero known vulnerabilities. Last verified hosted three-job run 37305924626 was on 2d8dfb4; latest changes have no new hosted-CI claim |
-| Real inference | At least two adapter paths with current capability/price snapshots, usage normalization, capped smoke and provider fault cases | OpenRouter/Groq compatible adapters and offline fault checks implemented; official pool and capped live smoke pending CF-004/008/020/021 |
-| Persistent recovery | Verified PostgreSQL migrations, transactional traces, single-owner recovery and no accidental redispatch | Partial SQLite only, CF-006/009/012 |
-| Local user experience | Clear onboarding, provider setup, meaningful real answers, actionable errors, accessible keyboard/mobile workflows | Mock workflows and provider configuration/preview pass; real answers and broader accessibility acceptance pending CF-028/029/030 |
-| Local self-hosting | Fresh-clone install, multi-provider setup, local key/database backup and restore, safe loopback defaults | Clean source dependency install/build/browser startup and two-provider SQLite/vault restore pass; remote clean-clone acceptance passes on macOS; wider platform matrix pending CF-049; follow `docs/LOCAL_HOSTING.md` |
-| Local privacy lifecycle | Defined retention/deletion with credential/backups handling and outstanding accounting preserved | Explicit gap added as CF-052; backup controls and tested conversation active-content deletion exist; broader request/experiment/credential/backup retention controls remain |
-| Release distribution | License/access decision, supported platforms, versioned bundle and final-revision CI provenance | Local source archive/checksum supplied; private repository and distribution/provenance decisions remain CF-051 |
-| Public deployment | Separate authenticated users and data, rate limiting, retention/deletion, audit logs and deployment security review | Outside first target; do not expose current dashboard |
-| Research validity | Licensed disjoint data, locked baselines/protocol, independent scoring, raw artifacts and uncertainty/statistical analysis | Pending CF-003/022–027/039–042 |
-| User acceptance | Consented study of representative users, prespecified tasks and outcomes, participant counts, failures and measured satisfaction | Not run; no adoption or satisfaction claim supported |
+| Offline reliability | Pass | Python tests, managed browser tests, Ruff, typecheck and production build. Counts are in `SESSION_LOG.md`. |
+| Spending limits | Pass in simulated tests | One conditional database update settles each charge, tested with two callers at once. The monthly limit covers Chat, Tasks, the file companion, `/v1/execute`, `/v1/requests` and the workflow proxy. `tests/test_cf178_limits.py`. Not compared with a provider's invoice |
+| Install, start, restart, stop | Automated | `scripts/check_first_start.py` runs in CI on `ubuntu-latest` and `macos-latest` with an empty home directory |
+| Real local models | Pass on Linux, small models | Version 0.3.0 with Ollama 0.40.25 with qwen3:1.7b, smollm2:360m and nomic-embed-text, 2026-12-24: setup, chat with a follow-up, a file edit that was reviewed and applied, a file question, Compound workflow and Agent. Not repeated on the owner's Mac |
+| Real cloud providers | Partly checked | Earlier capped research calls covered OpenAI. The Anthropic and Gemini adapters are tested with recorded shapes only |
+| Safe updates | Pass | Automatic copy before a data change, restore, and refusal of newer data are tested |
+| Privacy | Pass | Delete one conversation, all saved content, or a provider and its key. A test searches the files on disk for the deleted text |
+| Known package advisories | None on 2026-12-24 | `npm audit` and `pip-audit` on the locked dependencies |
+| License | **Open, owner decision** | The repository has no license, so nobody else has permission to use or change the code |
+
+## Known limits
+
+- One API process and one user. Several processes on one database are not supported, and a lock on the SQLite file prevents it.
+- SQLite only. PostgreSQL is used by some tests, but its money columns end at 2,147 USD, its ID columns are shorter than the IDs the proxy accepts, and nothing runs its migrations.
+- The token bound behind every reservation holds for tokenizers that work on UTF-8 bytes, including those that normalize text first. Closed tokenizers (Claude, Gemini) cannot be checked, and text that a provider adds is covered only by the model's `input_token_overhead`.
+- A call that the provider refused with 401 or 429 keeps its hold until the owner settles it.
+- There is no automatic comparison with a provider's cost report, no metrics page and no container image.
+- Costs of cloud calls use the prices the owner entered. A provider may bill differently.
+- LM Studio discovery is tested with recorded shapes only.
+- Request history is kept until the owner deletes it. There is no automatic expiry.
 
 ## What the paper can claim
 
-Use bounded statements tied to artifacts: “The offline prototype passed N specified checks on the recorded revision and environment.” Report which faults and workflows those checks cover. Synthetic fixture scores do not measure real-model accuracy or establish budget savings.
+Use bounded statements tied to artifacts: “The offline prototype passed N specified checks on the recorded revision and environment.” Report which faults and workflows those checks cover. Synthetic fixture scores do not measure real-model accuracy or establish budget savings. The local trial above shows that the software runs; it does not measure answer quality.
 
-After real evaluations, report measured quality, cost, latency, failure rates, uncertainty and the tested workload. After a user study, report observed task completion and satisfaction with the sample size and recruitment method. Retain negative outcomes and limitations. Do not translate these observations into universal correctness, “100% valid,” or “people love using it.”
+Report measured quality, cost, latency, failure rates, uncertainty and the tested workload from the recorded studies only. Retain negative outcomes and limitations. No user study has run, so no satisfaction or adoption claim is supported.
 
-## Next work
-
-Continue CF-045 durable retry-safe idempotency and CF-006/009/012 recovery/database gates. Finish CF-049 remote clone/platform acceptance, CF-051 distribution/provenance and CF-052 local retention/deletion. Before live inference, select a model pool and record an explicit spend cap under CF-004/020. Finish the method/license/adaptation checks in CF-003 before freezing the paper comparison protocol. See `docs/FINAL_PRODUCT.md` for the delivered product and complete remaining-gate map.
-
-Current detailed testing/paper handoff: [PRETEST_HANDOFF_2026-11-04.md](research-review/PRETEST_HANDOFF_2026-11-04.md). Account/review inputs and actual benchmark computation remain necessary.
+The earlier version of this page, with the research gates as of November 2026, is in Git history. Open research work is tracked in `TASKS.md`.

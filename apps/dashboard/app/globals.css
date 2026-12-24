@@ -519,7 +519,10 @@
 .allowance-meter { display: grid; gap: 6px; margin: 4px 0 8px; }
 .allowance-meter label { display: flex; gap: 8px; align-items: center; }
 .allowance-meter ul { margin: 6px 0 0; padding-left: 18px; }
-.allowance-meter li { margin: 2px 0; }
+.allowance-meter li { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 6px 0; }
+.allowance-meter .notice { display: block; }
+.allowance-meter li label { margin: 0; }
+.allowance-meter li input { width: 110px; margin: 0; }
 
 /* CF-180 simpler shell and quick setup */
 .sr-only {position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

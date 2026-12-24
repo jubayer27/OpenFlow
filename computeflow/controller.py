@@ -24,7 +24,7 @@ from computeflow.contracts import (
 )
 from computeflow.dag import compile_workflow_dag
 from computeflow.durable_ledger import DurableBudgetLedger
-from computeflow.generation import current_settings
+from computeflow.generation import current_settings, patient_http
 from computeflow.learned_controller import get_runtime_continuation_controller
 from computeflow.learned_selector import InitialSelectorBridge
 from computeflow.local_brain import (
@@ -359,7 +359,7 @@ async def execute(
             tool_bound = estimate_tool_schema_tokens(request.tools, synthetic=model.synthetic)
             input_bound = (
                 reservation_input_tokens(profile(dispatch_text), model)
-                + image_count * 512
+                + image_count * model.max_tokens_per_image
                 + tool_bound
             )
             if input_bound + selected.max_output_tokens > model.context_limit:
@@ -443,7 +443,8 @@ async def execute(
                         **extra_live_kwargs,
                     )
                 )
-                observation = await asyncio.wait_for(generation, timeout=timeout)
+                with patient_http():
+                    observation = await asyncio.wait_for(generation, timeout=timeout)
                 last_provider_error = observation.error
             except TimeoutError:
                 ledger.settle(action_id, None, model)
@@ -915,6 +916,10 @@ async def execute(
                 revision=len(plans) + 1,
                 routing_priority=request.routing_priority,
                 latency_estimates_ms=latency_estimates_ms,
+                requires_tools=requires_tools,
+                requires_vision=requires_vision,
+                image_count=image_count,
+                tools=request.tools,
             )
             if next_plan:
                 next_plan.reason = trigger

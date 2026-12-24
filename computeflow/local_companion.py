@@ -22,7 +22,7 @@ from computeflow.connections import LOCAL_KINDS, list_connections
 from computeflow.contracts import ComputeBudget, Plan, Usage
 from computeflow.durable_ledger import DurableBudgetLedger
 from computeflow.live_workflow import TIERS, free_pool
-from computeflow.planner import profile, reservation_input_tokens
+from computeflow.planner import estimate_cost, profile, reservation_input_tokens
 from computeflow.provider import ProviderObservation
 from computeflow.registry import MODELS, catalog
 from computeflow.storage import Store
@@ -467,7 +467,7 @@ def _mock_step_response(step_key: str, model_id: str, prompt: str, pc_context: s
     return ProviderObservation(text, Usage(input_tokens=80, output_tokens=95), "stop", None)
 
 
-def _select_live_pool(store: Store, max_cost_usd: Decimal):
+def select_live_pool(store: Store, max_cost_usd: Decimal):
     local_ids = {
         c["id"]
         for c in list_connections(store)
@@ -545,7 +545,7 @@ async def run_companion(store: Store, req: CompanionRunRequest) -> dict[str, Any
     if req.execution_mode == "mock":
         pool_entries = [(m.tier == "small", m.input_micro_usd_per_1k + m.output_micro_usd_per_1k, m) for m in MODELS]
     else:
-        pool_entries = _select_live_pool(store, req.max_cost_usd)
+        pool_entries = select_live_pool(store, req.max_cost_usd)
         if not pool_entries:
             raise ValueError("No enabled local or free-quota models found. Click 'Connect Local Ollama ($0)' or add a provider in Connections.")
 
@@ -631,10 +631,7 @@ async def run_companion(store: Store, req: CompanionRunRequest) -> dict[str, Any
                 inp = reservation_input_tokens(profile(step_prompt), candidate)
                 if inp + cap > candidate.context_limit:
                     cap = max(128, candidate.context_limit - inp)
-                est_cost = (
-                    (inp * candidate.input_micro_usd_per_1k + 999) // 1000
-                    + (cap * candidate.output_micro_usd_per_1k + 999) // 1000
-                )
+                est_cost = estimate_cost(candidate, inp, cap)
                 plan = Plan(
                     model_id=candidate.id,
                     tier=candidate.tier,

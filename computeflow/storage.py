@@ -3,11 +3,21 @@
 import json
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import RLock
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, create_engine, select
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, create_engine, event, or_, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+# Stamped into SQLite's user_version. Raise it with every change to the stored format, so that
+# the launcher backs up first and an older OpenFlow refuses data it does not understand.
+SCHEMA_VERSION = 2
+
+
+class NewerDatabaseError(ValueError):
+    """The database was last opened by a newer OpenFlow."""
 
 
 class Base(DeclarativeBase):
@@ -127,6 +137,10 @@ class ReservationRow(Base):
 class Store:
     def __init__(self, database_url: str | None = None):
         url = database_url or os.getenv("COMPUTEFLOW_DATABASE_URL", "sqlite:///./computeflow.db")
+        database = make_url(url).database if url.startswith("sqlite") else None
+        if database and database != ":memory:" and not Path(database).exists():
+            # Conversations are stored as plain text, so only this user may read the file.
+            os.close(os.open(database, os.O_CREAT | os.O_WRONLY, 0o600))
         self.engine = create_engine(
             url,
             connect_args={"check_same_thread": False, "timeout": 15.0}
@@ -134,6 +148,20 @@ class Store:
             else {},
         )
         self._lock = RLock()
+        if url.startswith("sqlite"):
+            # Overwrite deleted content instead of leaving it readable in free pages.
+            event.listen(
+                self.engine,
+                "connect",
+                lambda connection, _record: connection.execute("PRAGMA secure_delete=ON").close(),
+            )
+            with self.engine.connect() as conn:
+                found = conn.exec_driver_sql("PRAGMA user_version").scalar() or 0
+            if found > SCHEMA_VERSION:
+                self.engine.dispose()
+                raise NewerDatabaseError(
+                    "This data was last used by a newer OpenFlow. Update OpenFlow to open it."
+                )
         Base.metadata.create_all(self.engine)  # Replace with Alembic migrations at CF-006.
         if url.startswith("sqlite"):
             with self.engine.begin() as conn:
@@ -172,6 +200,12 @@ class Store:
                     "CREATE INDEX IF NOT EXISTS ix_budget_reservations_request_state "
                     "ON budget_reservations (request_id, state)"
                 )
+                conn.exec_driver_sql(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def check(self) -> None:
+        """Raise when the database cannot be read."""
+        with self.engine.connect() as conn:
+            conn.execute(select(RequestRow.id).limit(1)).first()
 
     def create(self, request_id: str, prompt_hash: str, config: dict | None = None) -> None:
         with Session(self.engine) as session:
@@ -223,6 +257,14 @@ class Store:
             row = session.get(ChatIdempotencyRow, key_hash)
             row.request_id = request_id
             session.commit()
+
+    def release_chat_claim(self, key_hash: str) -> None:
+        """Free a key whose request was refused before one was created, so nothing was sent."""
+        with Session(self.engine) as session:
+            row = session.get(ChatIdempotencyRow, key_hash)
+            if row is not None and row.request_id is None:
+                session.delete(row)
+                session.commit()
 
     def finish_chat(self, key_hash: str, response: dict) -> None:
         with Session(self.engine) as session:
@@ -331,11 +373,20 @@ class Store:
             session.commit()
 
     def recover_interrupted(self) -> int:
+        # A workflow that already failed once can still have a call in flight at the next crash,
+        # so look at the holds as well as at the request status.
         with Session(self.engine) as session:
             ids = list(
                 session.scalars(
                     select(RequestRow.id).where(
-                        RequestRow.status.in_(["queued", "planning", "executing"])
+                        or_(
+                            RequestRow.status.in_(["queued", "planning", "executing"]),
+                            RequestRow.id.in_(
+                                select(ReservationRow.request_id).where(
+                                    ReservationRow.state == "reserved"
+                                )
+                            ),
+                        )
                     )
                 )
             )

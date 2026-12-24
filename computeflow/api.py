@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
@@ -17,9 +17,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from computeflow import conversations
+from computeflow import __version__, conversations, saved_data
 from computeflow.allowance import Allowance
 from computeflow.calibrated_tier_router import (
     CalibratedTierRouterV2,
@@ -30,7 +31,9 @@ from computeflow.connections import (
     ConnectionCreate,
     ConnectionUpdate,
     create_connection,
+    delete_connection,
     list_connections,
+    require_known_costs,
     update_connection,
 )
 from computeflow.contracts import (
@@ -41,6 +44,7 @@ from computeflow.contracts import (
     ExecuteRequest,
     ExecuteResult,
     ExperimentConfig,
+    ModelDescriptor,
     PolicyConfig,
     Usage,
     count_message_images,
@@ -59,10 +63,12 @@ from computeflow.local_companion import (
     preview_workspace_file,
     propose_pc_actions,
     run_companion,
+    select_live_pool,
     workspace_root,
 )
-from computeflow.planner import plan, profile, reservation_input_tokens
+from computeflow.planner import estimate_tool_schema_tokens, plan, profile, reservation_input_tokens
 from computeflow.policies import checksum, ensure_defaults
+from computeflow.process_lock import only_user_of
 from computeflow.registry import MODELS, catalog
 from computeflow.research.gain_demo import GainDemoRequest, run_gain_demo
 from computeflow.service import RequestService
@@ -70,7 +76,7 @@ from computeflow.storage import Store
 from computeflow.task_files import StaleFile, TaskFiles, task_edit, workspace_context
 from computeflow.task_router import analyze
 from computeflow.v11_router import advise_routing_regime, v11_routing_evidence
-from computeflow.workflow_proxy import WorkflowProxy
+from computeflow.workflow_proxy import WorkflowProxy, is_priced, stream_tool_calls
 
 
 @lru_cache
@@ -89,7 +95,7 @@ def get_allowance() -> Allowance:
 
 @lru_cache
 def get_workflow_proxy() -> WorkflowProxy:
-    return WorkflowProxy(get_store())
+    return WorkflowProxy(get_store(), allowance=get_allowance())
 
 
 @lru_cache
@@ -119,13 +125,16 @@ def get_experiments() -> ExperimentService:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     store = get_store()
-    store.recover_interrupted()
-    get_allowance().mark_interrupted()
-    ensure_defaults(store)
-    yield
-    await get_workflows().shutdown()
-    await get_experiments().shutdown()
-    await get_service().shutdown()
+    # Recovery treats every open hold as left over from a crash, so nobody else may be using them.
+    with only_user_of(store):
+        store.recover_interrupted()
+        get_allowance().mark_interrupted()
+        ensure_defaults(store)
+        yield
+        await get_workflows().shutdown()
+        await get_experiments().shutdown()
+        await get_service().shutdown()
+        await get_workflow_proxy().shutdown()
 
 
 def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
@@ -143,13 +152,44 @@ def require_auth(request: Request, authorization: str | None = Header(default=No
     ):
         raise HTTPException(status_code=403, detail="Browser origin is not allowed")
     key = os.getenv("COMPUTEFLOW_API_KEY")
-    if key and not secrets.compare_digest(authorization or "", f"Bearer {key}"):
+    if key and not secrets.compare_digest(
+        (authorization or "").encode("utf-8"), f"Bearer {key}".encode()
+    ):
         raise HTTPException(status_code=401, detail="Invalid API credential")
 
 
+# One message may hold 16 images of 2.8 MB each.
+MAX_BODY_BYTES = 50_000_000
+
+
+class BodyLimit:
+    """Refuse a request body before it fills the memory of this computer."""
+
+    def __init__(self, app, limit: int = MAX_BODY_BYTES):
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        received = 0
+
+        async def limited():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.limit:
+                raise HTTPException(status_code=413, detail="The request is larger than 50 MB")
+            return message
+
+        await self.app(scope, limited, send)
+
+
 app = FastAPI(
-    title="ComputeFlow", version="0.2.0", lifespan=lifespan, dependencies=[Depends(require_auth)]
+    title="ComputeFlow", version=__version__, lifespan=lifespan, dependencies=[Depends(require_auth)]
 )
+app.add_middleware(BodyLimit)
 app.add_middleware(
     TrustedHostMiddleware,
     allowed_hosts=[
@@ -227,8 +267,11 @@ def health_alias() -> dict:
 
 @app.get("/health/ready")
 def ready() -> dict:
-    get_store()
-    return {"status": "ready", "provider": "mock", "version": "0.2.0", "synthetic": True}
+    try:
+        get_store().check()
+    except (SQLAlchemyError, ValueError) as error:
+        raise HTTPException(503, "The local database is not available") from error
+    return {"status": "ready", "version": __version__, "database": "ok"}
 
 
 @app.get("/v1/models")
@@ -296,7 +339,10 @@ async def preview_provider(request: ProviderPreview) -> dict:
 @app.post("/v1/providers", status_code=201)
 def add_provider(config: ConnectionCreate) -> dict:
     try:
+        require_known_costs(config.kind, config.models)
         return create_connection(get_store(), config)
+    except ConnectionConfigError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
     except (ValueError, OSError) as error:
         raise HTTPException(
             status_code=503, detail="Provider credential vault is unavailable"
@@ -319,6 +365,14 @@ def edit_provider(provider_id: str, update: ConnectionUpdate) -> dict:
         raise HTTPException(
             status_code=503, detail="Provider credential vault is unavailable"
         ) from error
+
+
+@app.post("/v1/providers/{provider_id}/delete")
+def remove_provider(provider_id: str) -> dict:
+    try:
+        return delete_connection(get_store(), provider_id)
+    except ValueError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @app.post("/v1/providers/{provider_id}/check")
@@ -506,7 +560,7 @@ def submit(
 
 @app.post("/v1/execute", response_model=ExecuteResult)
 async def execute_endpoint(request: ExecuteRequest) -> ExecuteResult:
-    _, task = submit(request)
+    _, task = submit_with_allowance(reserve_execute_allowance(request), request)
     return await asyncio.shield(task)
 
 
@@ -527,7 +581,7 @@ def _sse_response_from_completed(response: dict) -> StreamingResponse:
             yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': content}, 'finish_reason': None}]})}\n\n"
         final_delta: dict = {}
         if msg.get("tool_calls"):
-            final_delta["tool_calls"] = msg["tool_calls"]
+            final_delta["tool_calls"] = stream_tool_calls(msg["tool_calls"])
         final_chunk = {
             **base,
             "choices": [{"index": 0, "delta": final_delta, "finish_reason": finish}],
@@ -554,14 +608,26 @@ def reserve_chat_allowance(request: ChatCompletionRequest) -> str | None:
     options = request.computeflow
     if options.mode != "live" or not options.max_cost_usd:
         return None
+    if options.provider_scope in {"local", "zero_price"} and not any(
+        model.enabled and (model.input_micro_usd_per_1k or model.output_micro_usd_per_1k)
+        for model in scoped_models(options)
+    ):
+        return None  # a leftover USD cap does not make free models cost money
+    return reserve_allowance(
+        "chat", options.max_cost_usd, context_preview(request), wrap_up=bool(options.wrap_up)
+    )
+
+
+def reserve_allowance(
+    source: str, cap_usd: Decimal, label: str, *, wrap_up: bool = False
+) -> str | None:
+    """Hold `cap_usd` in the month and day allowance, or answer 402. None: no allowance is set."""
     allowance = get_allowance()
     if allowance.settings() is None:
         return None
-    amount = int((options.max_cost_usd * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
-    action_id = f"chat:{uuid4()}"
-    decision = allowance.reserve(
-        action_id, amount, wrap_up=bool(options.wrap_up), label=context_preview(request)
-    )
+    amount = int((cap_usd * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+    action_id = f"{source}:{uuid4()}"
+    decision = allowance.reserve(action_id, amount, wrap_up=wrap_up, label=label)
     if decision.admitted:
         return action_id
     raise HTTPException(
@@ -578,34 +644,71 @@ def reserve_chat_allowance(request: ChatCompletionRequest) -> str | None:
     )
 
 
-def context_preview(request: ChatCompletionRequest) -> str:
-    last = request.messages[-1].content
-    text = last if isinstance(last, str) else "turn"
+def short_label(text: str) -> str:
     return " ".join(text.split())[:60] or "turn"
 
 
-def submit_with_allowance(allowance_action: str | None, request: ExecuteRequest, **kwargs):
+def context_preview(request: ChatCompletionRequest) -> str:
+    last = request.messages[-1].content
+    return short_label(last if isinstance(last, str) else "turn")
+
+
+def reserve_execute_allowance(request: ExecuteRequest) -> str | None:
+    """Put a direct request's full cap under the month and day allowance, unless it is free."""
+    validate_request(request)
+    if request.execution_mode != "live" or not request.constraints.max_cost_usd:
+        return None
+    if not any(
+        is_priced(model)
+        for model in catalog(get_store(), "live")
+        if model.enabled and (request.model_pool is None or model.id in request.model_pool)
+    ):
+        return None
+    return reserve_allowance(
+        "request", request.constraints.max_cost_usd, short_label(request.prompt)
+    )
+
+
+def chat_payload_hash(request: ChatCompletionRequest) -> str:
+    """Identify a turn by its content. How the reply is delivered must not block a retry."""
+    return hash_json(request.model_copy(update={"stream": False}).model_dump(mode="json"))
+
+
+def settle_allowance(action_id: str, budget: dict, provider_error: str | None = None) -> None:
+    """Close a hold with the finished run's own ledger; unknown usage keeps the full hold."""
+    allowance = get_allowance()
+    if budget.get("model_calls", 1) == 0:
+        allowance.release_unsent(action_id)
+    elif budget.get("usage_status") == "known" and budget.get("consumed_micro_usd") is not None:
+        allowance.settle(action_id, int(budget["consumed_micro_usd"]))
+    else:
+        allowance.settle(action_id, None, reason=provider_error)
+
+
+def submit_with_allowance(
+    allowance_action: str | None,
+    request: ExecuteRequest,
+    *,
+    claimed_key: str | None = None,
+    **kwargs,
+):
     """Submit a turn and settle its allowance reservation when the turn finishes."""
     try:
         request_id, task = submit(request, **kwargs)
     except BaseException:
         if allowance_action is not None:
             get_allowance().release_unsent(allowance_action)
+        if claimed_key is not None:
+            get_store().release_chat_claim(claimed_key)
         raise
     if allowance_action is not None:
-        allowance = get_allowance()
 
         def settle(done: asyncio.Task) -> None:
             if done.cancelled() or done.exception() is not None:
-                allowance.settle(allowance_action, None)
+                get_allowance().settle(allowance_action, None)
                 return
-            budget = done.result().budget
-            if budget.get("model_calls", 1) == 0:
-                allowance.release_unsent(allowance_action)
-            elif budget.get("usage_status") == "known" and budget.get("consumed_micro_usd") is not None:
-                allowance.settle(allowance_action, int(budget["consumed_micro_usd"]))
-            else:
-                allowance.settle(allowance_action, None)
+            result = done.result()
+            settle_allowance(allowance_action, result.budget, getattr(result, "provider_error", None))
 
         task.add_done_callback(settle)
     return request_id, task
@@ -623,7 +726,7 @@ async def chat_completions_endpoint(
         if not idempotency_key.isascii() or not all(33 <= ord(c) <= 126 for c in idempotency_key):
             raise HTTPException(status_code=422, detail="Use a visible ASCII Idempotency-Key")
         key_hash = hashlib.sha256(idempotency_key.encode()).hexdigest()
-        payload_hash = hash_json(request.model_dump(mode="json"))
+        payload_hash = chat_payload_hash(request)
         # Lookups happen before current catalog checks so old results survive model disabling.
         # Validation and claim insertion are separated below to avoid consuming invalid requests.
         if get_store().has_chat_key(key_hash):
@@ -643,7 +746,10 @@ async def chat_completions_endpoint(
 
     if not request.stream:
         request_id, task = submit_with_allowance(
-            allowance_action, execution, initial_output_allowance=request.max_tokens
+            allowance_action,
+            execution,
+            claimed_key=key_hash,
+            initial_output_allowance=request.max_tokens,
         )
         if key_hash is not None:
             get_store().link_chat(key_hash, request_id)
@@ -665,6 +771,7 @@ async def chat_completions_endpoint(
     request_id, task = submit_with_allowance(
         allowance_action,
         execution,
+        claimed_key=key_hash,
         initial_output_allowance=request.max_tokens,
         stream=True,
         on_delta=on_delta,
@@ -706,7 +813,7 @@ async def chat_completions_endpoint(
         msg = response["choices"][0]["message"]
         final_delta: dict = {}
         if msg.get("tool_calls"):
-            final_delta["tool_calls"] = msg["tool_calls"]
+            final_delta["tool_calls"] = stream_tool_calls(msg["tool_calls"])
         # If a non-streaming fallback step produced an answer without deltas, emit it once.
         if first_chunk and msg.get("content"):
             final_delta["role"] = "assistant"
@@ -737,25 +844,32 @@ async def chat_completions_endpoint(
     )
 
 
+def scoped_models(options: ChatComputeOptions) -> tuple[ModelDescriptor, ...]:
+    """Catalog models a turn may use under its provider scope."""
+    store = get_store()
+    models = catalog(store, options.mode)
+    scope = options.provider_scope if options.mode == "live" else None
+    if scope in {"local", "cloud_planner"}:
+        local_providers = {provider["id"] for provider in list_connections(store) if provider["local"]}
+        return tuple(model for model in models if (model.provider in local_providers) == (scope == "local"))
+    if scope == "zero_price":
+        return tuple(
+            model for model in models
+            if model.input_micro_usd_per_1k == 0 and model.output_micro_usd_per_1k == 0
+        )
+    return models
+
+
 def chat_execution(request: ChatCompletionRequest) -> ExecuteRequest:
     options = request.computeflow
     if options.mode == "live" and options.max_cost_usd is None:
         raise HTTPException(
             status_code=422, detail="Live chat completions require a finite max_cost_usd"
         )
-    store = get_store()
-    models = catalog(store, options.mode)
     scope = options.provider_scope if options.mode == "live" else None
     if scope in {"cloud_and_local", "cloud_planner"} and not options.max_cost_usd:
         raise HTTPException(status_code=422, detail="Cloud and local routing requires a positive USD cap")
-    if scope in {"local", "cloud_planner"}:
-        local_providers = {provider["id"] for provider in list_connections(store) if provider["local"]}
-        models = tuple(model for model in models if (model.provider in local_providers) == (scope == "local"))
-    elif scope == "zero_price":
-        models = tuple(
-            model for model in models
-            if model.input_micro_usd_per_1k == 0 and model.output_micro_usd_per_1k == 0
-        )
+    models = scoped_models(options)
 
     preferred_initial_model_id: str | None = None
     if request.model == "computeflow/auto":
@@ -792,7 +906,9 @@ def chat_execution(request: ChatCompletionRequest) -> ExecuteRequest:
     image_count = count_message_images(request.messages)
     input_tokens = max(
         (
-            reservation_input_tokens(task_profile, model) + image_count * 512
+            reservation_input_tokens(task_profile, model)
+            + image_count * model.max_tokens_per_image
+            + estimate_tool_schema_tokens(request.tools, synthetic=model.synthetic)
             for model in models
             if model.enabled and (model_pool is None or model.id in model_pool)
         ),
@@ -921,7 +1037,7 @@ def chat_response(request: ChatCompletionRequest, result: ExecuteResult, created
 
 @app.post("/v1/requests", status_code=202)
 async def create_request_endpoint(request: ExecuteRequest) -> dict:
-    request_id, _ = submit(request)
+    request_id, _ = submit_with_allowance(reserve_execute_allowance(request), request)
     return {"request_id": request_id, "trace_id": request_id, "status": "queued"}
 
 
@@ -1005,7 +1121,11 @@ def overview() -> dict:
         cost = result.get("cost_micro_usd")
         basis = result.get("cost_basis")
         if cost is None or budget.get("usage_status") != "known" or basis not in {
-            "provider_reported", "user_price_estimate",
+            "provider_reported",
+            "user_price_estimate",
+            # Workflow and agent runs: known usage at the configured (free) prices.
+            "owner_attested_free_quota_invoice_not_verified",
+            "local_zero_or_user_unverified",
         }:
             live_usage["unresolved"] += 1
             continue
@@ -1117,9 +1237,22 @@ def read_conversation(conversation_id: str) -> dict:
     return conversations.public_view(conversations.get(get_store(), conversation_id))
 
 
+@contextmanager
+def discard_if_refused(conversation_id: str, turn_id: str):
+    """A turn refused before dispatch must not stay pending and lock its conversation."""
+    try:
+        yield
+    except HTTPException:
+        conversations.discard_undispatched(get_store(), conversation_id, turn_id)
+        raise
+
+
 async def _send_turn(conversation_id: str, request: conversations.TurnInput) -> dict:
     body = conversations.prepare(get_store(), conversation_id, request, validate=chat_execution)
-    await chat_completions_endpoint(body, conversations.key_for(conversation_id, request.turn_id))
+    with discard_if_refused(conversation_id, request.turn_id):
+        await chat_completions_endpoint(
+            body, conversations.key_for(conversation_id, request.turn_id)
+        )
     return conversations.get(get_store(), conversation_id)
 
 
@@ -1136,7 +1269,7 @@ async def send_turn_stream(
     stream_body = body.model_copy(update={"stream": True})
     idem_key = conversations.key_for(conversation_id, request.turn_id)
     key_hash = hashlib.sha256(idem_key.encode()).hexdigest()
-    payload_hash = hash_json(stream_body.model_dump(mode="json"))
+    payload_hash = chat_payload_hash(stream_body)
 
     if get_store().has_chat_key(key_hash):
         _, claim = get_store().claim_chat(key_hash, payload_hash)
@@ -1152,8 +1285,9 @@ async def send_turn_stream(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    execution = chat_execution(stream_body)
-    allowance_action = reserve_chat_allowance(stream_body)
+    with discard_if_refused(conversation_id, request.turn_id):
+        execution = chat_execution(stream_body)
+        allowance_action = reserve_chat_allowance(stream_body)
     claimed, claim = get_store().claim_chat(key_hash, payload_hash)
     if not claimed:
         if allowance_action is not None:
@@ -1175,13 +1309,15 @@ async def send_turn_stream(
     async def on_delta(chunk: str) -> None:
         await delta_queue.put(chunk)
 
-    request_id, task = submit_with_allowance(
-        allowance_action,
-        execution,
-        initial_output_allowance=stream_body.max_tokens,
-        stream=True,
-        on_delta=on_delta,
-    )
+    with discard_if_refused(conversation_id, request.turn_id):
+        request_id, task = submit_with_allowance(
+            allowance_action,
+            execution,
+            claimed_key=key_hash,
+            initial_output_allowance=stream_body.max_tokens,
+            stream=True,
+            on_delta=on_delta,
+        )
     get_store().link_chat(key_hash, request_id)
     created = int(datetime.fromisoformat(get_store().get(request_id)["created_at"]).timestamp())
 
@@ -1216,6 +1352,19 @@ async def send_turn_stream(
 @app.post("/v1/conversations/{conversation_id}/delete")
 def delete_conversation(conversation_id: str) -> dict:
     return conversations.delete(get_store(), conversation_id)
+
+
+class DeleteSavedData(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal["delete all saved content"]
+
+
+@app.post("/v1/saved-data/delete")
+def delete_saved_data(_request: DeleteSavedData) -> dict:
+    try:
+        return saved_data.delete_all(get_store(), get_workflows())
+    except saved_data.WorkInProgress as error:
+        raise HTTPException(409, str(error)) from error
 
 
 class TaskRunInput(TaskFiles):
@@ -1392,7 +1541,8 @@ async def run_saved_task(task_id: str, request: TaskRunInput) -> dict:
 @app.get("/v1/workflows/models")
 def workflow_models():
     models, attestation = free_pool(get_store())
-    return {"models": [m.model_dump() for m in models], "free_quota_attested": bool(attestation),
+    local = {provider["id"] for provider in list_connections(get_store()) if provider["local"]}
+    return {"models": [{**m.model_dump(), "local": m.provider in local} for m in models], "free_quota_attested": bool(attestation),
             "max_paid_usd": "0", "routing": "planner-tier heuristic, not trained routing",
             "invoice_verified": False}
 
@@ -1403,6 +1553,22 @@ async def start_workflow(request: WorkflowRequest):
         return get_workflows().start(request)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.get("/v1/workflows/unresolved")
+def unresolved_workflow_runs() -> dict:
+    """Earlier runs whose usage is unknown and that hold back a new run."""
+    return {"runs": get_workflows().unresolved()}
+
+
+@app.post("/v1/workflows/{request_id}/reconcile")
+def reconcile_workflow(request_id: str) -> dict:
+    """Count each unknown call of a stopped run at its full reservation."""
+    try:
+        settled = get_workflows().settle_at_reservation(request_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"request_id": request_id, "settled_calls": settled, "runs": get_workflows().unresolved()}
 
 
 @app.get("/v1/workflows/{request_id}")
@@ -1455,10 +1621,24 @@ def companion_propose(body: CompanionProposeRequest):
 
 @app.post("/v1/companion/run")
 async def companion_run(body: CompanionRunRequest):
+    allowance_action = None
+    if body.execution_mode == "live" and any(
+        is_priced(model) for _, _, model in select_live_pool(get_store(), body.max_cost_usd)
+    ):
+        allowance_action = reserve_allowance(
+            "companion", body.max_cost_usd, short_label(body.prompt)
+        )
     try:
-        return await run_companion(get_store(), body)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+        result = await run_companion(get_store(), body)
+    except BaseException as exc:
+        if allowance_action is not None:
+            get_allowance().settle(allowance_action, None)
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        raise
+    if allowance_action is not None:
+        settle_allowance(allowance_action, result["budget"] or {"model_calls": 0})
+    return result
 
 
 @app.post("/v1/workflows/{request_id}/cancel")
@@ -1606,7 +1786,12 @@ def reconcile_allowance(request: AllowanceSettleInput) -> dict:
         if request.settle_at_reservation
         else int((request.cost_usd * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
     )
-    allowance.reconcile(request.action_id, cost)
+    try:
+        allowance.reconcile(request.action_id, cost)
+    except ValueError:  # a second click arrived first
+        raise HTTPException(
+            status_code=409, detail="That turn is not waiting on unknown usage"
+        ) from None
     return read_allowance()
 
 

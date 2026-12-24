@@ -19,17 +19,20 @@ from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from computeflow.agent_workflow import ArtifactMemory
 from computeflow.connections import LOCAL_KINDS, list_connections
-from computeflow.contracts import ComputeBudget, Plan
+from computeflow.contracts import ComputeBudget, Plan, Usage
 from computeflow.durable_ledger import DurableBudgetLedger
 from computeflow.generation import GenerationSettings, provider_settings
 from computeflow.learned_selector import canonical
 from computeflow.live_provider import generate
 from computeflow.planner import profile, reservation_input_tokens
-from computeflow.registry import catalog
-from computeflow.storage import Store
+from computeflow.registry import MODELS, catalog
+from computeflow.research.unknown_usage_policy import ResearchWorkflowLedger
+from computeflow.storage import ConfigRow, LedgerRow, RequestRow, ReservationRow, Store
 from computeflow.structured_bundle import (
     FunctionName,
     ServiceMetadata,
@@ -44,6 +47,9 @@ ATTESTATION = ROOT / "docs/models/FREE_DEMO_ATTESTATION_2026-11-15.json"
 TIERS = {"small": 0, "medium": 1, "large": 2}
 
 
+LOCAL_CALL_TIMEOUT_SECONDS = 300
+
+
 class WorkflowRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=8000)
@@ -53,7 +59,7 @@ class WorkflowRequest(BaseModel):
     max_cost_usd: Decimal = Field(default=Decimal(0), ge=0, le=0)
     max_model_calls: int = Field(default=8, ge=2, le=8)
     max_total_tokens: int = Field(default=24000, ge=2048, le=50000)
-    max_latency_ms: int = Field(default=240000, ge=1000, le=300000)
+    max_latency_ms: int = Field(default=240000, ge=1000, le=1_200_000)
     function_sample_bundle: FunctionName | None = None
     function_sample_metadata: ServiceMetadata | None = None
 
@@ -152,6 +158,45 @@ def free_pool(store: Store, attestation_path: Path = ATTESTATION):
     return models, att
 
 
+def _local_model_ids(store: Store) -> set[str]:
+    local = {c["id"] for c in list_connections(store) if c.get("local") is True}
+    return {m.id for m in catalog(store, "live") if m.provider in local}
+
+
+def unresolved_runs(store: Store) -> list[dict]:
+    """Runs with calls of unknown usage on a hosted account, oldest first.
+
+    Unknown usage on this computer's own models stays recorded as unknown, but it cannot use up
+    a hosted quota, so it does not hold back the next run.
+    """
+    with Session(store.engine) as session:
+        rows = session.execute(
+            select(RequestRow.id, RequestRow.created_at, ReservationRow.plan_json)
+            .join(ConfigRow, ConfigRow.request_id == RequestRow.id)
+            .join(ReservationRow, ReservationRow.request_id == RequestRow.id)
+            .where(
+                ConfigRow.config_json.contains("live-workflow-demo-v1"),
+                ReservationRow.state.not_in(("settled", "released_unsent")),
+            )
+            .order_by(RequestRow.created_at)
+        ).all()
+    if not rows:
+        return []
+    local = _local_model_ids(store)
+    runs: dict[str, dict] = {}
+    for request_id, created_at, plan_json in rows:
+        plan = Plan.model_validate_json(plan_json)
+        if plan.model_id in local:
+            continue
+        run = runs.setdefault(
+            request_id,
+            {"request_id": request_id, "created_at": created_at, "unknown_calls": 0, "held_tokens": 0},
+        )
+        run["unknown_calls"] += 1
+        run["held_tokens"] += plan.reserved_tokens
+    return list(runs.values())
+
+
 class HostedWorkflow:
     def __init__(
         self,
@@ -185,6 +230,9 @@ class HostedWorkflow:
             )
             for i, m in self.originals.items()
         }
+        connections = list_connections(store)
+        self.local_providers = {c["id"] for c in connections if c["local"]}
+        self.ollama_providers = {c["id"] for c in connections if c["kind"] == "ollama"}
         self.transport = transport or self._generate
         base.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock_path = base / "hosted-workflow.lock"
@@ -198,24 +246,12 @@ class HostedWorkflow:
             self.lock.close()
             raise ValueError("Another hosted workflow is active") from None
         # Refuse a new workflow if a previous one has uncertain/interrupted reservations.
-        from sqlalchemy import select
-        from sqlalchemy.orm import Session
-
-        from computeflow.storage import ConfigRow, LedgerRow
-
-        with Session(store.engine) as session:
-            unknown = session.scalar(
-                select(LedgerRow.request_id)
-                .join(ConfigRow, ConfigRow.request_id == LedgerRow.request_id)
-                .where(
-                    ConfigRow.config_json.contains("live-workflow-demo-v1"),
-                    LedgerRow.usage_status != "known",
-                )
-                .limit(1)
-            )
-        if unknown:
+        if unresolved_runs(store):
             self.lock.close()
-            raise ValueError("An earlier workflow needs usage reconciliation")
+            raise ValueError(
+                "An earlier workflow needs usage reconciliation. "
+                "Count its unknown calls as used, then run again."
+            )
         self.id = str(uuid4())
         self.memory = ArtifactMemory(base / self.id)
         self.budget = ComputeBudget(
@@ -269,19 +305,24 @@ class HostedWorkflow:
         )
         self.persist()
 
-    @staticmethod
-    def generation_settings(model):
+    def call_timeout(self, model) -> int:
+        """A model on this computer can need minutes for a step that a hosted one does in seconds."""
+        return LOCAL_CALL_TIMEOUT_SECONDS if model.provider in self.local_providers else 75
+
+    def generation_settings(self, model):
         # The hosted demo asks for explicit numbered outputs; disable the optional
         # hidden thinking mode on supported Nemotron3 endpoints to avoid starving
         # the final answer. Other providers keep their own supported defaults.
         return GenerationSettings(
-            http_timeout_seconds=75, stop_on_provider_error=True,
+            http_timeout_seconds=self.call_timeout(model), stop_on_provider_error=True,
             enable_thinking=False if (model.provider_model_id or "").startswith("nvidia/nemotron-3") else None,
         )
 
     async def _generate(self, model, text, cap):
         with provider_settings(self.generation_settings(model)):
-            return await generate(self.store, model, text, cap)
+            # The same reason as above: hidden thinking can use up a small model's whole step.
+            effort = "none" if model.provider in self.ollama_providers else None
+            return await generate(self.store, model, text, cap, ollama_reasoning_effort=effort)
 
     def persist(self):
         self.snapshot["budget"] = asdict(self.ledger.snapshot())
@@ -354,12 +395,14 @@ class HostedWorkflow:
         try:
             obs = await asyncio.wait_for(
                 self.transport(model, text, cap),
-                timeout=min(75, max(0.01, self.deadline - time.monotonic())),
+                timeout=min(self.call_timeout(model), max(0.01, self.deadline - time.monotonic())),
             )
-        except BaseException:
+        except BaseException as exc:
             self.ledger.settle(action, None, model)
             record["state"] = "usage_unknown"
             self.persist()
+            if type(exc) is TimeoutError:
+                raise ValueError("model_took_too_long") from exc
             raise
         self.ledger.settle(action, obs.usage, model)
         output_id = self.memory.put(
@@ -641,6 +684,46 @@ class WorkflowService:
         if row and row.get("result") and "workflow_demo" in row["result"]:
             return row["result"]["workflow_demo"]
         return None
+
+    def unresolved(self) -> list[dict]:
+        running = {i for i, task in self.tasks.items() if not task.done()}
+        return [run for run in unresolved_runs(self.store) if run["request_id"] not in running]
+
+    def settle_at_reservation(self, request_id: str) -> int:
+        """Count every unknown call of a stopped run at the full amount reserved for it.
+
+        The hold already counted in full, so this never loosens a cap; it only ends the wait.
+        """
+        if request_id not in {run["request_id"] for run in self.unresolved()}:
+            raise ValueError("That run is not waiting on unknown usage")
+        with Session(self.store.engine) as session:
+            budget = ComputeBudget.model_validate_json(
+                session.get(LedgerRow, request_id).budget_json
+            )
+        ledger = ResearchWorkflowLedger(budget, self.store, request_id)
+        ledger.mark_interrupted()
+        models = {m.id: m for m in catalog(self.store, "live")}
+        with Session(self.store.engine) as session:
+            rows = session.execute(
+                select(ReservationRow.action_id, ReservationRow.plan_json).where(
+                    ReservationRow.request_id == request_id, ReservationRow.state == "uncertain"
+                )
+            ).all()
+        for action_id, plan_json in rows:
+            plan = Plan.model_validate_json(plan_json)
+            usage = Usage(
+                input_tokens=plan.estimated_input_tokens,
+                output_tokens=max(0, plan.reserved_tokens - plan.estimated_input_tokens),
+                reported_cost_micro_usd=plan.reserved_micro_usd,
+            )
+            # The cost is given above, so a since-removed model does not affect the amount.
+            ledger.reconcile_uncertain(action_id, usage, models.get(plan.model_id, MODELS[0]))
+            self.store.event(
+                request_id,
+                "late_usage_reconciled",
+                {"action_id": action_id, "source": "operator", "settled_at_reservation": True},
+            )
+        return len(rows)
 
     def cancel(self, request_id):
         if request_id not in self.jobs:

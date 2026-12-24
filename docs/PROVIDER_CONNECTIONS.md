@@ -33,3 +33,11 @@ Default outbound host allowlist: `openrouter.ai,api.groq.com,integrate.api.nvidi
 The local form is prepared with Lightning 30B-A3B (small candidate) and Super 120B-A12B (large candidate), based on current official free-endpoint pages. See docs/models/NVIDIA_SELECTION_DRAFT_2026-10-13.json for exact IDs, source hashes, dates/licences and preview rationale. Both use max_tokens, a local 4096 output cap and conservative 1000000 context cap; these are runtime settings, not validated endpoint maxima. Zero prices provisionally describe the advertised trial cash price, not compute cost or verified account billing. NVIDIA trial credits/limits and internal-evaluation terms still apply. No NVIDIA credential was entered or inference dispatched.
 
 The host addition admits only integrate.api.nvidia.com under the HTTPS/443 and URL rules. An explicit administrator COMPUTEFLOW_PROVIDER_HOSTS override still takes precedence; add this exact host there if an installation sets its own list. Never use a wildcard.
+
+## Costs that limits depend on (CF-178)
+
+- **Price of 0.** A new cloud model with both prices at 0 needs `free_quota_confirmed: true` (a checkbox in the dashboard), because spending limits cannot see a charge that is recorded as 0. Models saved earlier are not changed.
+- **Images.** A paid model with image support needs `max_tokens_per_image`, the most input tokens the provider bills for one image. Providers bill images differently by size and model, so there is no safe default. A paid model saved earlier without it does not accept images until you enter it in **Connections**.
+- **Long prompts.** Some providers charge a higher rate for every token once a prompt passes a threshold. A model here has one price, so a prompt that could exceed 200,000 tokens is not sent to a paid cloud model.
+- **Service tier.** Calls to `api.openai.com` ask for the `default` tier. If the answer names another tier, its cost is unknown and the full hold stays until you settle it.
+- **One-hour cache writes** have their own optional price, `extended_cache_write_micro_usd_per_1k`.

@@ -312,6 +312,8 @@ class TaskProfile(BaseModel):
     output_token_estimate: int = Field(ge=1)
     profiler_version: str = "rules-v0"
     uncertainty: float = Field(default=0.5, ge=0, le=1)
+    # Upper bound on the text's own tokens; used for live reservations, not stored in traces.
+    input_token_bound: int = Field(default=0, ge=0, exclude=True)
 
 
 class ModelDescriptor(BaseModel):
@@ -339,6 +341,8 @@ class ModelDescriptor(BaseModel):
     provider_model_id: str | None = None
     token_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     input_token_overhead: int = Field(default=256, ge=0, le=100_000)
+    # Most input tokens the provider bills for one image.
+    max_tokens_per_image: int = Field(default=512, ge=0, le=1_000_000)
 
 
 class Usage(BaseModel):

@@ -68,7 +68,8 @@ test("synthetic experiments validate, finish, and export a bundle", async ({ pag
   await page.getByRole("button", { name: "Validate configuration" }).click();
   await expect(page.getByText("Global cap validated", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Start synthetic run" }).click();
-  await expect(page.getByText("completed", { exact: true }).first()).toBeVisible();
+  // Nine demo calls with fixed delays take over three seconds even on a fast computer.
+  await expect(page.getByText("completed", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText("9 / 9 items admitted", { exact: true })).toBeVisible();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export evidence bundle" }).click();

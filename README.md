@@ -20,7 +20,7 @@ The first visit opens a short setup that you can skip and reopen from Settings:
 
 1. **Local models.** OpenFlow finds Ollama or LM Studio and connects the models you pick.
 2. **Cloud.** Optional. Paste a key, choose a model, and confirm its limits and prices.
-3. **Spending limit.** Set a monthly limit for paid Chat messages. Tasks and workflows have their own limit for each run.
+3. **Spending limit.** Set a monthly limit for paid calls. It covers Chat, Tasks, the file companion, direct API requests and the workflow proxy. Each paid message or task also has its own limit. Changing the monthly limit takes effect at once.
 4. **Ready.** Send a first message, or try the demo without a model.
 
 ## What you can do

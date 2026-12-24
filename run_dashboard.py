@@ -20,6 +20,10 @@ from typing import IO
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
 STARTUP_TIMEOUT_SECONDS = 240
+# The API gives open answers 20 seconds to finish, so that their real cost is recorded, and then
+# up to 10 seconds to calls whose reader has already left.
+OPEN_ANSWER_SECONDS = 20
+STOP_TIMEOUT_SECONDS = OPEN_ANSWER_SECONDS + 15
 
 
 def is_port_open(host: str, port: int) -> bool:
@@ -132,7 +136,7 @@ def stop(processes: list[subprocess.Popen]) -> None:
             process.terminate()
     for process in reversed(processes):
         try:
-            process.wait(timeout=8)
+            process.wait(timeout=STOP_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
@@ -150,6 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, help="Private SQLite and vault directory")
     parser.add_argument(
         "--workspace-dir", type=Path, help="Local folder available to the file companion"
+    )
+    parser.add_argument(
+        "--skip-backup",
+        action="store_true",
+        help="Start even if data from an older version cannot be backed up first",
     )
     parser.add_argument("--port", type=int, default=3000, help="Dashboard loopback port")
     parser.add_argument("--api-port", type=int, default=8000, help="API loopback port")
@@ -189,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         key = env.get("COMPUTEFLOW_API_KEY") or secrets.token_urlsafe(32)
         env.update(
             COMPUTEFLOW_API_KEY=key,
+            COMPUTEFLOW_DATABASE_LOCK_HELD="1",
             COMPUTEFLOW_API_URL=api_url,
             COMPUTEFLOW_ALLOWED_HOSTS="127.0.0.1,localhost",
             COMPUTEFLOW_DASHBOARD_HOSTS="127.0.0.1,localhost",
@@ -209,6 +219,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.install or args.build or not (dashboard_dir / ".next/BUILD_ID").is_file():
             subprocess.run([npm, "run", "build:dashboard"], cwd=ROOT, env=env, check=True)
 
+        database = ROOT / env["COMPUTEFLOW_DATABASE_URL"].removeprefix("sqlite:///")
+        vault = ROOT / env["COMPUTEFLOW_VAULT_PATH"]
+        backup = [python, "-m", "computeflow.backup", "before-update", "--services-stopped"]
+        saved = subprocess.run(
+            [*backup, "--database", database, "--vault", vault], cwd=ROOT, env=env, check=False
+        )
+        if saved.returncode and not args.skip_backup:
+            raise ValueError(
+                "Your data could not be backed up before the update, so nothing was changed. "
+                "Free some disk space or check the data folder, or add --skip-backup."
+            )
+
         api_process = subprocess.Popen(
             [
                 str(python),
@@ -219,6 +241,10 @@ def main(argv: list[str] | None = None) -> int:
                 HOST,
                 "--port",
                 str(args.api_port),
+                "--limit-concurrency",
+                "100",
+                "--timeout-graceful-shutdown",
+                str(OPEN_ANSWER_SECONDS),
             ],
             cwd=ROOT,
             env=env,

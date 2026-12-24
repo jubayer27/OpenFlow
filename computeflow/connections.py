@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import RLock
@@ -30,6 +31,11 @@ LOCAL_PRESETS = {
 }
 LOCAL_KINDS = frozenset({"ollama", "lmstudio", "local_openai"})
 _RESERVED_LOCAL_PORTS = frozenset({3000, 3001, 8000})
+# A deleted connection keeps its names and prices so earlier charges stay explained.
+DELETED = "deleted"
+# OpenAI and Vertex charge more for every token of a request longer than this, and a model here
+# has one price, so paid cloud models are not sent longer prompts.
+LONG_PROMPT_TOKENS = 200_000
 _vault_lock = RLock()
 
 
@@ -90,6 +96,11 @@ class ConnectionModel(BaseModel):
     output_micro_usd_per_1k: int = Field(ge=0, le=1_000_000_000)
     cached_input_micro_usd_per_1k: int | None = Field(default=None, ge=0, le=1_000_000_000)
     cache_write_micro_usd_per_1k: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    extended_cache_write_micro_usd_per_1k: int | None = Field(
+        default=None, ge=0, le=1_000_000_000
+    )
+    # The owner confirms that a cloud model priced at zero really costs nothing on this account.
+    free_quota_confirmed: bool = False
     price_source: str = Field(min_length=1, max_length=300, pattern=r"^https://[^\s]+$")
     price_checked_on: date
     token_parameter: str = Field(
@@ -98,6 +109,8 @@ class ConnectionModel(BaseModel):
     input_token_overhead: int = Field(default=256, ge=0, le=100_000)
     supports_tools: bool = False
     supports_vision: bool = False
+    # Most input tokens the provider bills for one image. Images stay off without it when paid.
+    max_tokens_per_image: int | None = Field(default=None, ge=1, le=1_000_000)
 
     @model_validator(mode="after")
     def valid_limits(self):
@@ -116,6 +129,18 @@ def is_ollama_cloud_model(model_id: str) -> bool:
     """Recognize Ollama's cloud tags under a loopback Ollama connection."""
     tag = model_id.lower().rsplit(":", 1)[-1]
     return tag == "cloud" or tag.endswith("-cloud")
+
+
+_EMBEDDING_NAME = re.compile(
+    r"embed|(?:^|[/_-])(?:bge|gte|e5|mxbai|paraphrase|all-minilm|all-mpnet)(?:[-_:.]|$)"
+    r"|(?:^|[/_-])re-?rank",
+    re.IGNORECASE,
+)
+
+
+def is_embedding_model(model_id: str) -> bool:
+    """Embedding and reranking models return vectors or scores, so they cannot answer a message."""
+    return bool(_EMBEDDING_NAME.search(model_id))
 
 
 def validate_models(kind: str, base_url: str, models: list[ConnectionModel]) -> None:
@@ -137,6 +162,33 @@ def validate_models(kind: str, base_url: str, models: list[ConnectionModel]) -> 
             ident.startswith("groq/compound") or ident in {"compound", "compound-beta"}
         ):
             raise ConnectionConfigError("Compound models with implicit tools are not supported")
+
+
+def require_known_costs(
+    kind: str, models: list[ConnectionModel], saved: list[dict] | None = None
+) -> None:
+    """Refuse a new cloud model whose cost the spending limits could not see.
+
+    Models that were saved before and keep their prices are left alone.
+    """
+    if kind in LOCAL_KINDS:
+        return
+    fields = ("alias", "input_micro_usd_per_1k", "output_micro_usd_per_1k", "supports_vision")
+    known = {tuple(item.get(f) for f in fields) for item in saved or []}
+    for model in models:
+        if tuple(getattr(model, f) for f in fields) in known:
+            continue
+        paid = model.input_micro_usd_per_1k or model.output_micro_usd_per_1k
+        if not paid and not model.free_quota_confirmed:
+            raise ConnectionConfigError(
+                f"{model.provider_model_id} has a price of 0, so spending limits would not see it. "
+                "Enter its price, or confirm that your account uses it for free."
+            )
+        if paid and model.supports_vision and model.max_tokens_per_image is None:
+            raise ConnectionConfigError(
+                f"Enter the most tokens {model.provider_model_id} bills for one image, "
+                "or turn image support off for it."
+            )
 
 
 class ConnectionCreate(BaseModel):
@@ -246,9 +298,13 @@ def stale_price_aliases(models: list[dict], today: date | None = None) -> list[s
     return stale
 
 
-def list_connections(store: Store) -> list[dict]:
+def list_connections(store: Store, *, include_deleted: bool = False) -> list[dict]:
     with Session(store.engine) as session:
-        return [public_connection(row) for row in session.scalars(select(ProviderConnectionRow))]
+        return [
+            public_connection(row)
+            for row in session.scalars(select(ProviderConnectionRow))
+            if include_deleted or row.health != DELETED
+        ]
 
 
 def create_connection(store: Store, config: ConnectionCreate) -> dict:
@@ -270,9 +326,12 @@ def create_connection(store: Store, config: ConnectionCreate) -> dict:
 def update_connection(store: Store, connection_id: str, update: ConnectionUpdate) -> dict:
     with Session(store.engine) as session:
         row = session.get(ProviderConnectionRow, connection_id)
-        if row is None:
+        if row is None or row.health == DELETED:
             raise ValueError("Provider connection not found")
         config = json.loads(row.config_json)
+        require_known_costs(
+            config["kind"], update.models or update.add_models or [], config["models"]
+        )
         if update.models is not None:
             config["models"] = [m.model_dump(mode="json") for m in update.models]
         if update.add_models is not None:
@@ -305,6 +364,20 @@ def update_connection(store: Store, connection_id: str, update: ConnectionUpdate
         return public_connection(row)
 
 
+def delete_connection(store: Store, connection_id: str) -> dict:
+    """Remove a connection and its stored key for good; keep the prices behind past charges."""
+    with Session(store.engine) as session:
+        row = session.get(ProviderConnectionRow, connection_id)
+        if row is None or row.health == DELETED:
+            raise ValueError("Provider connection not found")
+        row.enabled = 0
+        row.health = DELETED
+        # Still decryptable, because backups check that every row matches its vault.
+        row.encrypted_key = vault().encrypt(DELETED.encode()).decode()
+        session.commit()
+    return {"deleted": True, "accounting_retained": True}
+
+
 def load_connection(store: Store, connection_id: str) -> tuple[dict, str]:
     with Session(store.engine) as session:
         row = session.get(ProviderConnectionRow, connection_id)
@@ -321,21 +394,35 @@ def load_connection(store: Store, connection_id: str) -> tuple[dict, str]:
         return config, key
 
 
-def configured_models(store: Store) -> tuple[ModelDescriptor, ...]:
+def configured_models(
+    store: Store, *, include_deleted: bool = False
+) -> tuple[ModelDescriptor, ...]:
+    def paid(connection: dict, model: dict) -> bool:
+        return not connection["local"] and bool(
+            model["input_micro_usd_per_1k"] or model["output_micro_usd_per_1k"]
+        )
+
     return tuple(
         ModelDescriptor(
             id=f"{connection['id']}:{model['alias']}",
             provider=connection["id"],
             provider_model_id=model["provider_model_id"],
             tier=model["tier"],
-            context_limit=model["context_limit"],
+            context_limit=min(model["context_limit"], LONG_PROMPT_TOKENS)
+            if paid(connection, model)
+            else model["context_limit"],
             output_limit=model["output_limit"],
             input_micro_usd_per_1k=model["input_micro_usd_per_1k"],
             output_micro_usd_per_1k=model["output_micro_usd_per_1k"],
             cached_input_micro_usd_per_1k=model.get("cached_input_micro_usd_per_1k"),
             cache_write_micro_usd_per_1k=model.get("cache_write_micro_usd_per_1k"),
+            extended_cache_write_micro_usd_per_1k=model.get(
+                "extended_cache_write_micro_usd_per_1k"
+            ),
             price_snapshot_id=f"user:{model['price_checked_on']}:{model['price_source']}",
-            enabled=connection["enabled"] and not (
+            enabled=connection["enabled"]
+            and not is_embedding_model(model["provider_model_id"])
+            and not (
                 connection["kind"] == "ollama"
                 and is_ollama_cloud_model(model["provider_model_id"])
             ),
@@ -343,8 +430,10 @@ def configured_models(store: Store) -> tuple[ModelDescriptor, ...]:
             token_parameter=model["token_parameter"],
             input_token_overhead=model.get("input_token_overhead", 256),
             supports_tools=bool(model.get("supports_tools", False)),
-            supports_vision=bool(model.get("supports_vision", False)),
+            supports_vision=bool(model.get("supports_vision", False))
+            and (not paid(connection, model) or model.get("max_tokens_per_image") is not None),
+            max_tokens_per_image=model.get("max_tokens_per_image") or 512,
         )
-        for connection in list_connections(store)
+        for connection in list_connections(store, include_deleted=include_deleted)
         for model in connection["model_config"]
     )

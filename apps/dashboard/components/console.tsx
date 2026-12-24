@@ -169,7 +169,7 @@ function Overview() {
     {connections.data && (live.length ? <section className="setup-status" aria-label="Setup status">
       <div><span>Local models</span><strong>{localModels || "None"}</strong></div>
       <div><span>Cloud</span><strong>{cloudNames.join(", ") || "None"}</strong></div>
-      <div><span>Monthly Chat limit</span><strong>{month ? `${usd(month.remaining_micro_usd, 2)} left of ${usd(month.cap_micro_usd, 2)}` : "Not set"}</strong></div>
+      <div><span>Monthly limit</span><strong>{month ? `${usd(month.remaining_micro_usd, 2)} left of ${usd(month.cap_micro_usd, 2)}` : "Not set"}</strong></div>
       <Link href="/setup" className="text-link">Change setup <ArrowRight size={14} /></Link>
     </section> : <section className="setup-status setup-needed" aria-label="Setup status">
       <div><strong>Connect a model to get started</strong><span>Quick setup finds local models or adds a cloud provider.</span></div>
@@ -380,16 +380,37 @@ function Evidence() {
   ].map(([id, rq, text, experiments, limitation]) => <section className="card evidence-card" key={id}><div className="section-heading"><span className="mono muted">{id} / {rq}</span><Badge tone="warning">Proposed</Badge></div><h2>{text}</h2><p className="small-copy">{limitation}</p><div className="evidence-footer"><span>Required evidence: <span className="mono">{experiments}</span></span><span>0 supporting artifacts</span></div></section>)}</>;
 }
 
+function DeleteSavedData() {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+  async function remove() {
+    setBusy(true); setError("");
+    try {
+      const result = await api<{ conversations: number; compacted: boolean }>("/v1/saved-data/delete", { confirm: "delete all saved content" });
+      setDone(`Deleted. ${result.conversations} saved ${result.conversations === 1 ? "conversation was" : "conversations were"} removed.${result.compacted ? "" : " Restart OpenFlow to clear the last traces from the database file."}`);
+      setConfirming(false);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  return <div className="spaced"><Notice error={error} />{done && <p className="notice" role="status">{done}</p>}
+    {!confirming ? <button className="button secondary" onClick={() => { setDone(""); setConfirming(true); }}>Delete all chats, tasks and results</button>
+      : <><p className="small-copy">This removes every chat, task and answer. Costs, connections and settings stay. Backups and files saved in your workspace are not changed. This cannot be undone.</p>
+        <div className="button-row"><button className="button danger" disabled={busy} onClick={() => void remove()}>{busy ? "Deleting…" : "Delete everything"}</button>
+          <button className="button secondary" disabled={busy} onClick={() => setConfirming(false)}>Keep my data</button></div></>}
+  </div>;
+}
+
 function Settings() {
   return <div className="settings-page">
     <section className="card padded"><h2>Quick setup</h2><p className="small-copy">Find new local models, add a cloud provider or change your limit.</p><Link className="button secondary" href="/setup">Open quick setup</Link></section>
-    <section className="card padded"><h2>Monthly Chat limit</h2><LimitSettings /></section>
+    <section className="card padded"><h2>Monthly limit</h2><LimitSettings /></section>
     <section className="card padded"><h2>Your data</h2>{[
       ["Conversations and results", "Stored in a database on this computer."],
       ["API keys", "Encrypted on this computer. They are never shown again after you save them."],
       ["Local models", "Messages go only to the model server on this computer."],
       ["Cloud models", "The provider you choose receives the message and any context sent with it."],
-    ].map(([label, value]) => <div className="settings-row" key={label}><strong>{label}</strong><p>{value}</p></div>)}</section>
+    ].map(([label, value]) => <div className="settings-row" key={label}><strong>{label}</strong><p>{value}</p></div>)}<DeleteSavedData /></section>
     <details className="card padded"><summary>Developer access</summary><p className="small-copy">The dashboard passes requests to a local API. These are the default addresses.</p>
       <label>Local API URL<input readOnly value="http://127.0.0.1:8000" /></label>
       <a className="text-link" href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">Open API documentation <ArrowUpRight size={14} /></a>

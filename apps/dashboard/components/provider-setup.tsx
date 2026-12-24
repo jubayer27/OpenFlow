@@ -5,7 +5,7 @@ import { ArrowUpRight, Cloud, Cpu, RefreshCw } from "lucide-react";
 import { api, microPer1k, type Provider } from "../lib/api";
 
 type LocalModel = Record<string, unknown> & { alias: string; provider_model_id: string };
-type Runtime = { kind: string; name: string; base_url: string; status: string; models: LocalModel[] };
+type Runtime = { kind: string; name: string; base_url: string; status: string; models: LocalModel[]; skipped_models?: string[] };
 type Advertised = { id: string; context_limit: number | null; output_limit: number | null;
   input_usd_per_million: string | null; output_usd_per_million: string | null };
 
@@ -30,18 +30,24 @@ export function LocalSetup({ providers, onSaved }: { providers: Provider[]; onSa
     setBusy(true); setError("");
     try {
       const found = (await api<{ runtimes: Runtime[] }>("/v1/local-llms/discover")).runtimes;
-      setRuntimes(found);
-      // Embedding models cannot answer messages, so leave them out unless the user adds them.
-      setSkipped(found.flatMap(r => r.models).map(m => m.provider_model_id).filter(id => /embed/i.test(id)));
+      setRuntimes(found); setSkipped([]);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }, []);
   useEffect(() => { void scan(); }, [scan]);
 
-  async function connect(runtime: Runtime) {
+  async function connect(runtime: Runtime, models: LocalModel[], saved?: Provider) {
     setBusy(true); setError("");
     try {
-      await api("/v1/providers", { name: runtime.name, kind: runtime.kind, base_url: runtime.base_url,
-        models: runtime.models.filter(m => !skipped.includes(m.provider_model_id)) });
+      if (saved) {
+        // Two models can shorten to the same alias, for example when one was added by hand.
+        const taken = new Set(saved.model_config?.map(m => m.alias));
+        await api(`/v1/providers/${saved.id}`, { add_models: models.map(m => {
+          let name = m.alias;
+          for (let n = 2; taken.has(name); n++) name = `${m.alias.slice(0, 46)}-${n}`;
+          taken.add(name);
+          return { ...m, alias: name };
+        }) }, "PATCH");
+      } else await api("/v1/providers", { name: runtime.name, kind: runtime.kind, base_url: runtime.base_url, models });
       await onSaved();
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
@@ -52,18 +58,22 @@ export function LocalSetup({ providers, onSaved }: { providers: Provider[]; onSa
     {!runtimes && !error && <p className="small-copy" role="status">Looking for Ollama and LM Studio…</p>}
     {running.map(runtime => {
       const saved = providers.find(p => p.base_url === runtime.base_url);
-      const chosen = runtime.models.filter(m => !skipped.includes(m.provider_model_id));
+      const known = new Set(saved?.model_config?.map(m => m.provider_model_id));
+      const offered = saved && !saved.enabled ? [] : runtime.models.filter(m => !known.has(m.provider_model_id));
+      const chosen = offered.filter(m => !skipped.includes(m.provider_model_id));
+      const noAnswers = runtime.skipped_models ?? [];
       return <div className="setup-choice" key={runtime.kind}>
         <div className="setup-choice-head"><Cpu size={18} aria-hidden="true" /><strong>{runtime.name.replace("Local ", "")}</strong>
           <span className="badge success">{!saved ? "Running" : saved.enabled ? "Connected" : "Turned off"}</span></div>
-        {saved ? <p className="small-copy">{saved.enabled ? "Its models are ready to use." : "Turn it on again in Connections."}</p>
-          : runtime.models.length === 0 ? <p className="small-copy">It is running but has no downloaded models yet. Download one, then scan again.</p>
-          : <><div className="setup-models">{runtime.models.map(m => <label className="task-check" key={m.provider_model_id}>
+        {saved && <p className="small-copy">{!saved.enabled ? "Turn it on again in Connections." : offered.length ? "Its models are ready to use. These are new:" : "Its models are ready to use."}</p>}
+        {!saved && runtime.models.length === 0 ? <p className="small-copy">It is running but has no downloaded models yet. Download one, then scan again.</p>
+          : offered.length > 0 && <><div className="setup-models">{offered.map(m => <label className="task-check" key={m.provider_model_id}>
               <input type="checkbox" checked={!skipped.includes(m.provider_model_id)} disabled={busy}
                 onChange={e => setSkipped(previous => e.target.checked ? previous.filter(id => id !== m.provider_model_id) : [...previous, m.provider_model_id])} />
               <span>{m.provider_model_id}</span></label>)}</div>
-            <button type="button" className="button primary" disabled={busy || !chosen.length} onClick={() => void connect(runtime)}>
-              Connect {chosen.length} {chosen.length === 1 ? "model" : "models"}</button></>}
+            <button type="button" className="button primary" disabled={busy || !chosen.length} onClick={() => void connect(runtime, chosen, saved)}>
+              {saved ? "Add" : "Connect"} {chosen.length} {chosen.length === 1 ? "model" : "models"}</button></>}
+        {noAnswers.length > 0 && <p className="small-copy">Left out because {noAnswers.length === 1 ? "it cannot" : "they cannot"} answer messages: {noAnswers.join(", ")}.</p>}
       </div>;
     })}
     {runtimes && !running.length && <div className="setup-choice">
@@ -75,11 +85,17 @@ export function LocalSetup({ providers, onSaved }: { providers: Provider[]; onSa
   </div>;
 }
 
+/** Shown only when both prices are zero: a zero price would otherwise hide real charges from every limit. */
+export function FreeQuota({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return <label className="task-check"><input type="checkbox" required checked={checked} onChange={e => onChange(e.target.checked)} />
+    <span>This model is free on my account. Spending limits will count it as $0.</span></label>;
+}
+
 /** Key first, then a model from the provider's own list, then the limits and prices used for budgets. */
 export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<void> }) {
   const [kind, setKind] = useState("");
   const [models, setModels] = useState<Advertised[] | null>(null);
-  const [form, setForm] = useState({ id: "", tier: "medium", context: "", output: "", input: "", out: "" });
+  const [form, setForm] = useState({ id: "", tier: "medium", context: "", output: "", input: "", out: "", free: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = useRef<HTMLInputElement>(null);
@@ -87,13 +103,14 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
 
   function choose(next: string) {
     if (key.current) key.current.value = "";
-    setKind(next); setModels(null); setError(""); setForm({ id: "", tier: "medium", context: "", output: "", input: "", out: "" });
+    setKind(next); setModels(null); setError(""); setForm({ id: "", tier: "medium", context: "", output: "", input: "", out: "", free: false });
   }
   function pick(id: string) {
     const m = models?.find(item => item.id === id);
     setForm(previous => ({ ...previous, id, context: String(m?.context_limit ?? ""), output: String(m?.output_limit ?? ""),
-      input: m?.input_usd_per_million ?? "", out: m?.output_usd_per_million ?? "" }));
+      input: m?.input_usd_per_million ?? "", out: m?.output_usd_per_million ?? "", free: false }));
   }
+  const zeroPriced = form.input !== "" && form.out !== "" && Number(form.input) === 0 && Number(form.out) === 0;
   async function findModels() {
     setBusy(true); setError("");
     try {
@@ -112,6 +129,7 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
         alias: alias(form.id), provider_model_id: form.id, tier: form.tier,
         context_limit: Number(form.context), output_limit: Number(form.output),
         input_micro_usd_per_1k: microPer1k(form.input), output_micro_usd_per_1k: microPer1k(form.out),
+        ...(zeroPriced && form.free ? { free_quota_confirmed: true } : {}),
         price_source: provider.prices, price_checked_on: new Date().toISOString().slice(0, 10),
         token_parameter: kind === "openai" || kind === "groq" ? "max_completion_tokens" : "max_tokens",
       }] });
@@ -140,7 +158,8 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
           <label>Longest reply, tokens<input required type="number" min="1" value={form.output} onChange={e => setForm({ ...form, output: e.target.value })} /></label>
           <label>Use it for<select value={form.tier} onChange={e => setForm({ ...form, tier: e.target.value })}>
             <option value="small">Simple work</option><option value="medium">Everyday work</option><option value="large">Hard work</option></select></label>
-        </div></>}
+        </div>
+        {zeroPriced && <FreeQuota checked={form.free} onChange={free => setForm({ ...form, free })} />}</>}
       {error && <p className="notice error" role="alert">{error}</p>}
       <div className="button-row"><button type="button" className="button secondary" disabled={busy} onClick={() => choose("")}>Cancel</button>
         <button className="button primary" disabled={busy || Boolean(models && !models.some(m => m.id === form.id))}>
