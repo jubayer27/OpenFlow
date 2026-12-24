@@ -2,14 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, microPer1k, type Provider as ApiProvider } from "../lib/api";
-import { CloudSetup, LocalSetup } from "./provider-setup";
+import { CloudSetup, FreeQuota, LocalSetup } from "./provider-setup";
 
 type Provider = { id: string; name: string; synthetic: boolean; local?: boolean; enabled?: boolean;
   health: string; credential_status: string; models: string[]; base_url?: string; kind?: string; stale_price_models?: string[];
   model_config?: Array<{alias: string; provider_model_id: string; [key: string]: unknown}> };
 type ModelForm = { alias: string; provider_model_id: string; tier: string; context_limit: string;
-  output_limit: string; input_price: string; output_price: string; cached_price: string; cache_write_price: string; price_source: string;
-  price_checked_on: string; token_parameter: string; supports_tools: boolean; supports_vision: boolean };
+  output_limit: string; input_price: string; output_price: string; cached_price: string; cache_write_price: string; long_cache_write_price: string; price_source: string;
+  price_checked_on: string; token_parameter: string; supports_tools: boolean; supports_vision: boolean;
+  image_tokens: string; free_quota: boolean };
 const isLocalKind = (kind?: string) => kind === "ollama" || kind === "lmstudio" || kind === "local_openai";
 const defaultPriceSource = (kind: string) =>
   kind === "nvidia" ? "https://build.nvidia.com/models"
@@ -21,8 +22,12 @@ const defaultPriceSource = (kind: string) =>
   : kind === "lmstudio" ? "https://lmstudio.ai"
   : kind === "local_openai" ? "https://localhost.localdomain/local-model"
   : "https://openrouter.ai/models";
-// CF-168: optional prompt-cache billing classes; omitted when blank.
-const cachePrices = (m: ModelForm) => ({
+const isZeroPriced = (m: ModelForm) => m.input_price.trim() !== "" && m.output_price.trim() !== "" && Number(m.input_price) === 0 && Number(m.output_price) === 0;
+/** Prices beyond plain input and output; each is omitted when blank. */
+const extraCosts = (m: ModelForm) => ({
+  ...(isZeroPriced(m) && m.free_quota ? { free_quota_confirmed: true } : {}),
+  ...(m.supports_vision && m.image_tokens.trim() ? { max_tokens_per_image: Number(m.image_tokens) } : {}),
+  ...(m.long_cache_write_price.trim() ? { extended_cache_write_micro_usd_per_1k: microPer1k(m.long_cache_write_price) } : {}),
   ...(m.cached_price.trim() ? { cached_input_micro_usd_per_1k: microPer1k(m.cached_price) } : {}),
   ...(m.cache_write_price.trim() ? { cache_write_micro_usd_per_1k: microPer1k(m.cache_write_price) } : {}),
 });
@@ -36,15 +41,27 @@ const emptyModel = (kind = "openrouter"): ModelForm => ({
   output_price: isLocalKind(kind) ? "0" : "",
   cached_price: "",
   cache_write_price: "",
+  long_cache_write_price: "",
   price_source: defaultPriceSource(kind),
   price_checked_on: new Date().toISOString().slice(0, 10),
   token_parameter: (kind === "groq" || kind === "openai") ? "max_completion_tokens" : "max_tokens",
   supports_tools: false,
   supports_vision: false,
+  image_tokens: "",
+  free_quota: false,
 });
 
 function sanitizeAlias(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 50);
+}
+
+/** Images stay off for a paid model until its cost per image is known. */
+function ImageCost({ model, onSave }: { model: string; onSave: (tokens: number) => Promise<void> }) {
+  const [tokens, setTokens] = useState("");
+  return <form className="spaced" onSubmit={e => { e.preventDefault(); void onSave(Number(tokens)); }}>
+    <p className="small-copy" role="status">Images are off for {model} until OpenFlow knows what one can cost. Find the largest number of tokens for one image on the provider&apos;s price page.</p>
+    <label>Most tokens for one image<input required type="number" min="1" max="1000000" value={tokens} onChange={e => setTokens(e.target.value)} /></label>
+    <button className="button secondary small">Turn images on</button></form>;
 }
 
 function RotateCredential({ id, onSaved }: { id: string; onSaved: () => Promise<void> }) {
@@ -77,7 +94,7 @@ function AddModelInline({ id, kind, onSaved }: { id: string; kind?: string; onSa
           output_limit: Number(m.output_limit),
           input_micro_usd_per_1k: microPer1k(m.input_price),
           output_micro_usd_per_1k: microPer1k(m.output_price),
-          ...cachePrices(m),
+          ...extraCosts(m),
           price_source: m.price_source.trim(),
           price_checked_on: m.price_checked_on,
           token_parameter: m.token_parameter,
@@ -110,9 +127,11 @@ function AddModelInline({ id, kind, onSaved }: { id: string; kind?: string; onSa
       <label>Output USD per million tokens<input required type="number" min="0" step="0.001" value={m.output_price} onChange={e => setM({...m,output_price:e.target.value})} /></label>
       <label>Cached input USD per million (optional)<input type="number" min="0" step="0.001" value={m.cached_price} onChange={e => setM({...m,cached_price:e.target.value})} /></label>
       <label>Cache write USD per million (optional)<input type="number" min="0" step="0.001" value={m.cache_write_price} onChange={e => setM({...m,cache_write_price:e.target.value})} /></label>
+      <label>One-hour cache write USD per million (optional)<input type="number" min="0" step="0.001" value={m.long_cache_write_price} onChange={e => setM({...m,long_cache_write_price:e.target.value})} /></label>
       <label>Price checked on<input required type="date" value={m.price_checked_on} onChange={e => setM({...m,price_checked_on:e.target.value})} /></label>
       <label>Price source URL<input required type="url" value={m.price_source} onChange={e => setM({ ...m, price_source: e.target.value })} /></label>
     </div>
+    {!isLocalKind(kind) && isZeroPriced(m) && <FreeQuota checked={m.free_quota} onChange={free_quota => setM({ ...m, free_quota })} />}
     {error && <p className="notice error" role="alert">{error}</p>}
     <button className="button primary small" disabled={busy}>{busy ? "Adding…" : "Save model to provider"}</button>
   </form>;
@@ -162,6 +181,13 @@ export default function ProviderConnections() {
           }}>Use {suggestion}</button>}
         </p>;
       })}
+      {!provider.local && provider.model_config?.filter(m => m.supports_vision && !m.max_tokens_per_image && (m.input_micro_usd_per_1k || m.output_micro_usd_per_1k)).map(m =>
+        <ImageCost key={m.alias} model={m.provider_model_id} onSave={async tokens => {
+          setBusy(true); setError(""); try {
+            await api(`/v1/providers/${provider.id}`, { models: provider.model_config!.map(item => item.alias === m.alias ? { ...item, max_tokens_per_image: tokens } : item) }, "PATCH");
+            await refresh(); setNotice(`Images are on for ${m.provider_model_id}.`);
+          } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+        }} />)}
       {!provider.synthetic && <><div className="button-row">
         <button className="button secondary" disabled={busy || !provider.enabled} onClick={async () => {
           setBusy(true); setError(""); try { const result = await api<{ health: string; model_ids: string[] }>(`/v1/providers/${provider.id}/check`, {});
@@ -202,7 +228,7 @@ export default function ProviderConnections() {
           models: models.map(m => ({ alias: sanitizeAlias(m.alias), provider_model_id: m.provider_model_id.trim(),
             tier: m.tier, context_limit: Number(m.context_limit), output_limit: Number(m.output_limit),
             input_micro_usd_per_1k: microPer1k(m.input_price),
-            output_micro_usd_per_1k: microPer1k(m.output_price), ...cachePrices(m), price_source: m.price_source.trim(),
+            output_micro_usd_per_1k: microPer1k(m.output_price), ...extraCosts(m), price_source: m.price_source.trim(),
             price_checked_on: m.price_checked_on, token_parameter: m.token_parameter,
             supports_tools: m.supports_tools, supports_vision: m.supports_vision })) });
         await refresh(); setNotice("Provider saved. You can now select it in Chat or Run a task.");
@@ -232,11 +258,13 @@ export default function ProviderConnections() {
         <label>Output USD per million tokens<input required type="number" min="0" step="0.001" value={model.output_price} onChange={e => editModel(index, "output_price", e.target.value)} /></label>
         <label>Cached input USD per million (optional)<input type="number" min="0" step="0.001" value={model.cached_price} onChange={e => editModel(index, "cached_price", e.target.value)} /></label>
         <label>Cache write USD per million (optional)<input type="number" min="0" step="0.001" value={model.cache_write_price} onChange={e => editModel(index, "cache_write_price", e.target.value)} /></label>
+        <label>One-hour cache write USD per million (optional)<input type="number" min="0" step="0.001" value={model.long_cache_write_price} onChange={e => editModel(index, "long_cache_write_price", e.target.value)} /></label>
         <label>Price source URL<input required type="url" value={model.price_source} onChange={e => editModel(index, "price_source", e.target.value)} /></label>
         <label>Price checked on<input required type="date" value={model.price_checked_on} onChange={e => editModel(index, "price_checked_on", e.target.value)} /></label>
         <label><input type="checkbox" checked={model.supports_tools} onChange={e => editModel(index, "supports_tools", e.target.checked)} /> Supports tool calling</label>
         <label><input type="checkbox" checked={model.supports_vision} onChange={e => editModel(index, "supports_vision", e.target.checked)} /> Supports vision (images)</label>
-      </div>{models.length > 1 && <button type="button" className="button secondary" onClick={() => setModels(previous => previous.filter((_, i) => i !== index))}>Remove model {index + 1}</button>}</fieldset>)}
+        {model.supports_vision && !isLocalKind(kind) && <label>Most tokens for one image<input type="number" min="1" max="1000000" required={!isZeroPriced(model)} value={model.image_tokens} onChange={e => editModel(index, "image_tokens", e.target.value)} /></label>}
+      </div>{!isLocalKind(kind) && isZeroPriced(model) && <FreeQuota checked={model.free_quota} onChange={checked => editModel(index, "free_quota", checked)} />}{models.length > 1 && <button type="button" className="button secondary" onClick={() => setModels(previous => previous.filter((_, i) => i !== index))}>Remove model {index + 1}</button>}</fieldset>)}
       <p className="small-copy">Use the model ID, limits, and rates for your API account. Enter zero only when your provider confirms a zero API charge for the model. A consumer AI subscription may have separate API billing. Tiers are your routing assignments, not measured capability rankings. Custom endpoints require a server administrator to add the hostname to COMPUTEFLOW_PROVIDER_HOSTS.</p>
       <div className="button-row"><button type="button" className="button secondary" disabled={models.length >= 30} onClick={() => setModels(previous => [...previous, emptyModel(kind)])}>Add another model</button>
         <button className="button primary" disabled={busy}>{busy ? "Saving…" : "Save provider connection"}</button></div>

@@ -1,6 +1,7 @@
 """Deterministic initial profiling and admission-aware model choice."""
 
 import json
+import unicodedata
 from math import ceil
 from typing import Any
 
@@ -19,6 +20,17 @@ def estimate_tokens(text: str) -> int:
     return max(1, ceil(len(text.encode("utf-8")) / 3))
 
 
+def token_bound(text: str) -> int:
+    """Most tokens `text` can become on a byte-level or byte-fallback tokenizer.
+
+    Such a tokenizer emits at most one token per UTF-8 byte of the text it sees. Some rewrite
+    the text to NFC or NFKC first, which can make it longer. The one leading token that some
+    add belongs to the chat template: see `reservation_input_tokens`.
+    """
+    forms = [text] if text.isascii() else [text, *(unicodedata.normalize(f, text) for f in ("NFC", "NFKC"))]
+    return max(len(form.encode("utf-8")) for form in forms)
+
+
 def estimate_tool_schema_tokens(tools: list[Any] | None, *, synthetic: bool = False) -> int:
     """Estimate conservative input tokens consumed by serialized tool schemas."""
     if not tools:
@@ -26,7 +38,7 @@ def estimate_tool_schema_tokens(tools: list[Any] | None, *, synthetic: bool = Fa
     payload = [t.model_dump() if hasattr(t, "model_dump") else t for t in tools]
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     base = estimate_tokens(serialized)
-    return base if synthetic else 3 * base
+    return base if synthetic else max(3 * base, token_bound(serialized))
 
 
 def profile(prompt: str) -> TaskProfile:
@@ -42,6 +54,7 @@ def profile(prompt: str) -> TaskProfile:
         difficulty=round(difficulty, 3),
         context_tokens=estimate_tokens(prompt),
         output_token_estimate=estimate,
+        input_token_bound=token_bound(prompt),
     )
 
 
@@ -114,7 +127,7 @@ def with_billed_cost(model: ModelDescriptor, usage: Usage | None) -> Usage | Non
 
 
 def reservation_input_tokens(profile_: TaskProfile, model: ModelDescriptor) -> int:
-    """Live byte-envelope estimate plus configurable chat-template overhead.
+    """Live token bound (`token_bound`) plus configurable chat-template overhead.
 
     This is a best-effort estimate, not a certified bound on arbitrary providers.
     The profile's ceil(UTF-8 bytes / 3) remains the inexpensive difficulty feature.
@@ -124,7 +137,9 @@ def reservation_input_tokens(profile_: TaskProfile, model: ModelDescriptor) -> i
     """
     if model.synthetic:
         return profile_.context_tokens
-    return 3 * profile_.context_tokens + model.input_token_overhead
+    return max(3 * profile_.context_tokens, profile_.input_token_bound) + max(
+        1, model.input_token_overhead
+    )
 
 
 def plan(
@@ -208,7 +223,6 @@ def plan(
     # Ranking an unclipped output request can invert cost order near limits.
     candidates = []
     rejected = []
-    image_token_reserve = max(0, image_count) * 512
     for model in sorted((m for m in models if m.enabled), key=lambda m: m.id):
         if (fixed or desired_tier is not None) and model.tier != desired:
             continue
@@ -230,7 +244,11 @@ def plan(
             rejected.append({"model_id": model.id, "reason": "latency_cap"})
             continue
         tool_tokens = estimate_tool_schema_tokens(tools, synthetic=model.synthetic)
-        input_tokens = reservation_input_tokens(profile_, model) + image_token_reserve + tool_tokens
+        input_tokens = (
+            reservation_input_tokens(profile_, model)
+            + max(0, image_count) * model.max_tokens_per_image
+            + tool_tokens
+        )
         if input_tokens >= model.context_limit:
             rejected.append({"model_id": model.id, "reason": "context_limit"})
             continue

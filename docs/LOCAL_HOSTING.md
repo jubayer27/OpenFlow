@@ -12,7 +12,7 @@ From the OpenFlow source directory:
 ./openflow --install
 ```
 
-This installs dependencies from the repository locks, builds the dashboard, and opens the workspace at `http://127.0.0.1:3000`. On later starts, run `./openflow`. Press Ctrl+C in the terminal to stop both services. After updating source, run with `--install` to update the dependencies and the dashboard. Use `--no-browser` when the browser cannot open automatically.
+This installs dependencies from the repository locks, builds the dashboard, and opens the workspace at `http://127.0.0.1:3000`. On later starts, run `./openflow`. Press Ctrl+C in the terminal to stop both services. Answers that are still being written get up to 20 seconds to finish, so that their real cost is recorded. After updating source, run with `--install` to update the dependencies and the dashboard. Use `--no-browser` when the browser cannot open automatically.
 
 For alternate ports or a private data directory on a local drive:
 
@@ -24,7 +24,7 @@ The launcher creates a new data directory with owner-only permissions and holds 
 
 ## Set up your models
 
-The first visit opens **Quick setup**, which covers local models, an optional cloud provider and a monthly limit for paid Chat messages and Tasks. Reopen it from **Settings**. The details below explain each choice.
+The first visit opens **Quick setup**, which covers local models, an optional cloud provider and a monthly limit for all paid calls. Reopen it from **Settings**. The details below explain each choice.
 
 1. **Start on your computer.** Run Ollama or LM Studio with a downloaded model. Quick setup and **Connections** list the models they find, and you choose which to connect. Discovery checks metadata and does not send prompts. Inference stays local when the runtime itself serves a downloaded model locally. Models that Ollama reports as embedding-only are left out, because they cannot answer a message. When you download another model later, **Connections** offers to add it. Ollama cloud-tagged models are excluded from local discovery and registration. For offline use, disable Ollama's cloud features and use local endpoints you control. [Ollama local-only setup](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 2. **Add a cloud account.** Under **Connections**, choose OpenAI API, Google Gemini, Anthropic, OpenRouter, Groq, NVIDIA NIM, or an administrator-approved custom endpoint. Use an API key for the provider project you intend to use. OpenAI here uses the Chat Completions API. Paste the key, choose a model from the list, then confirm its limits and the rates that apply to your API project. Use **Manual setup** for several models, cache prices or a custom endpoint. **Test connection** checks advertised model IDs without running inference. [OpenAI API reference](https://developers.openai.com/api/reference/resources/chat) · [Gemini API billing](https://ai.google.dev/gemini-api/docs/billing)

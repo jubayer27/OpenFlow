@@ -33,6 +33,7 @@ from computeflow.connections import (
     create_connection,
     delete_connection,
     list_connections,
+    require_known_costs,
     update_connection,
 )
 from computeflow.contracts import (
@@ -62,10 +63,12 @@ from computeflow.local_companion import (
     preview_workspace_file,
     propose_pc_actions,
     run_companion,
+    select_live_pool,
     workspace_root,
 )
-from computeflow.planner import plan, profile, reservation_input_tokens
+from computeflow.planner import estimate_tool_schema_tokens, plan, profile, reservation_input_tokens
 from computeflow.policies import checksum, ensure_defaults
+from computeflow.process_lock import only_user_of
 from computeflow.registry import MODELS, catalog
 from computeflow.research.gain_demo import GainDemoRequest, run_gain_demo
 from computeflow.service import RequestService
@@ -73,7 +76,7 @@ from computeflow.storage import Store
 from computeflow.task_files import StaleFile, TaskFiles, task_edit, workspace_context
 from computeflow.task_router import analyze
 from computeflow.v11_router import advise_routing_regime, v11_routing_evidence
-from computeflow.workflow_proxy import WorkflowProxy
+from computeflow.workflow_proxy import WorkflowProxy, is_priced, stream_tool_calls
 
 
 @lru_cache
@@ -92,7 +95,7 @@ def get_allowance() -> Allowance:
 
 @lru_cache
 def get_workflow_proxy() -> WorkflowProxy:
-    return WorkflowProxy(get_store())
+    return WorkflowProxy(get_store(), allowance=get_allowance())
 
 
 @lru_cache
@@ -122,13 +125,16 @@ def get_experiments() -> ExperimentService:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     store = get_store()
-    store.recover_interrupted()
-    get_allowance().mark_interrupted()
-    ensure_defaults(store)
-    yield
-    await get_workflows().shutdown()
-    await get_experiments().shutdown()
-    await get_service().shutdown()
+    # Recovery treats every open hold as left over from a crash, so nobody else may be using them.
+    with only_user_of(store):
+        store.recover_interrupted()
+        get_allowance().mark_interrupted()
+        ensure_defaults(store)
+        yield
+        await get_workflows().shutdown()
+        await get_experiments().shutdown()
+        await get_service().shutdown()
+        await get_workflow_proxy().shutdown()
 
 
 def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
@@ -146,13 +152,44 @@ def require_auth(request: Request, authorization: str | None = Header(default=No
     ):
         raise HTTPException(status_code=403, detail="Browser origin is not allowed")
     key = os.getenv("COMPUTEFLOW_API_KEY")
-    if key and not secrets.compare_digest(authorization or "", f"Bearer {key}"):
+    if key and not secrets.compare_digest(
+        (authorization or "").encode("utf-8"), f"Bearer {key}".encode()
+    ):
         raise HTTPException(status_code=401, detail="Invalid API credential")
+
+
+# One message may hold 16 images of 2.8 MB each.
+MAX_BODY_BYTES = 50_000_000
+
+
+class BodyLimit:
+    """Refuse a request body before it fills the memory of this computer."""
+
+    def __init__(self, app, limit: int = MAX_BODY_BYTES):
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        received = 0
+
+        async def limited():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.limit:
+                raise HTTPException(status_code=413, detail="The request is larger than 50 MB")
+            return message
+
+        await self.app(scope, limited, send)
 
 
 app = FastAPI(
     title="ComputeFlow", version=__version__, lifespan=lifespan, dependencies=[Depends(require_auth)]
 )
+app.add_middleware(BodyLimit)
 app.add_middleware(
     TrustedHostMiddleware,
     allowed_hosts=[
@@ -302,7 +339,10 @@ async def preview_provider(request: ProviderPreview) -> dict:
 @app.post("/v1/providers", status_code=201)
 def add_provider(config: ConnectionCreate) -> dict:
     try:
+        require_known_costs(config.kind, config.models)
         return create_connection(get_store(), config)
+    except ConnectionConfigError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
     except (ValueError, OSError) as error:
         raise HTTPException(
             status_code=503, detail="Provider credential vault is unavailable"
@@ -520,7 +560,7 @@ def submit(
 
 @app.post("/v1/execute", response_model=ExecuteResult)
 async def execute_endpoint(request: ExecuteRequest) -> ExecuteResult:
-    _, task = submit(request)
+    _, task = submit_with_allowance(reserve_execute_allowance(request), request)
     return await asyncio.shield(task)
 
 
@@ -541,7 +581,7 @@ def _sse_response_from_completed(response: dict) -> StreamingResponse:
             yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': content}, 'finish_reason': None}]})}\n\n"
         final_delta: dict = {}
         if msg.get("tool_calls"):
-            final_delta["tool_calls"] = msg["tool_calls"]
+            final_delta["tool_calls"] = stream_tool_calls(msg["tool_calls"])
         final_chunk = {
             **base,
             "choices": [{"index": 0, "delta": final_delta, "finish_reason": finish}],
@@ -573,14 +613,21 @@ def reserve_chat_allowance(request: ChatCompletionRequest) -> str | None:
         for model in scoped_models(options)
     ):
         return None  # a leftover USD cap does not make free models cost money
+    return reserve_allowance(
+        "chat", options.max_cost_usd, context_preview(request), wrap_up=bool(options.wrap_up)
+    )
+
+
+def reserve_allowance(
+    source: str, cap_usd: Decimal, label: str, *, wrap_up: bool = False
+) -> str | None:
+    """Hold `cap_usd` in the month and day allowance, or answer 402. None: no allowance is set."""
     allowance = get_allowance()
     if allowance.settings() is None:
         return None
-    amount = int((options.max_cost_usd * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
-    action_id = f"chat:{uuid4()}"
-    decision = allowance.reserve(
-        action_id, amount, wrap_up=bool(options.wrap_up), label=context_preview(request)
-    )
+    amount = int((cap_usd * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+    action_id = f"{source}:{uuid4()}"
+    decision = allowance.reserve(action_id, amount, wrap_up=wrap_up, label=label)
     if decision.admitted:
         return action_id
     raise HTTPException(
@@ -597,15 +644,45 @@ def reserve_chat_allowance(request: ChatCompletionRequest) -> str | None:
     )
 
 
+def short_label(text: str) -> str:
+    return " ".join(text.split())[:60] or "turn"
+
+
 def context_preview(request: ChatCompletionRequest) -> str:
     last = request.messages[-1].content
-    text = last if isinstance(last, str) else "turn"
-    return " ".join(text.split())[:60] or "turn"
+    return short_label(last if isinstance(last, str) else "turn")
+
+
+def reserve_execute_allowance(request: ExecuteRequest) -> str | None:
+    """Put a direct request's full cap under the month and day allowance, unless it is free."""
+    validate_request(request)
+    if request.execution_mode != "live" or not request.constraints.max_cost_usd:
+        return None
+    if not any(
+        is_priced(model)
+        for model in catalog(get_store(), "live")
+        if model.enabled and (request.model_pool is None or model.id in request.model_pool)
+    ):
+        return None
+    return reserve_allowance(
+        "request", request.constraints.max_cost_usd, short_label(request.prompt)
+    )
 
 
 def chat_payload_hash(request: ChatCompletionRequest) -> str:
     """Identify a turn by its content. How the reply is delivered must not block a retry."""
     return hash_json(request.model_copy(update={"stream": False}).model_dump(mode="json"))
+
+
+def settle_allowance(action_id: str, budget: dict, provider_error: str | None = None) -> None:
+    """Close a hold with the finished run's own ledger; unknown usage keeps the full hold."""
+    allowance = get_allowance()
+    if budget.get("model_calls", 1) == 0:
+        allowance.release_unsent(action_id)
+    elif budget.get("usage_status") == "known" and budget.get("consumed_micro_usd") is not None:
+        allowance.settle(action_id, int(budget["consumed_micro_usd"]))
+    else:
+        allowance.settle(action_id, None, reason=provider_error)
 
 
 def submit_with_allowance(
@@ -625,20 +702,13 @@ def submit_with_allowance(
             get_store().release_chat_claim(claimed_key)
         raise
     if allowance_action is not None:
-        allowance = get_allowance()
 
         def settle(done: asyncio.Task) -> None:
             if done.cancelled() or done.exception() is not None:
-                allowance.settle(allowance_action, None)
+                get_allowance().settle(allowance_action, None)
                 return
             result = done.result()
-            budget = result.budget
-            if budget.get("model_calls", 1) == 0:
-                allowance.release_unsent(allowance_action)
-            elif budget.get("usage_status") == "known" and budget.get("consumed_micro_usd") is not None:
-                allowance.settle(allowance_action, int(budget["consumed_micro_usd"]))
-            else:
-                allowance.settle(allowance_action, None, reason=getattr(result, "provider_error", None))
+            settle_allowance(allowance_action, result.budget, getattr(result, "provider_error", None))
 
         task.add_done_callback(settle)
     return request_id, task
@@ -743,7 +813,7 @@ async def chat_completions_endpoint(
         msg = response["choices"][0]["message"]
         final_delta: dict = {}
         if msg.get("tool_calls"):
-            final_delta["tool_calls"] = msg["tool_calls"]
+            final_delta["tool_calls"] = stream_tool_calls(msg["tool_calls"])
         # If a non-streaming fallback step produced an answer without deltas, emit it once.
         if first_chunk and msg.get("content"):
             final_delta["role"] = "assistant"
@@ -836,7 +906,9 @@ def chat_execution(request: ChatCompletionRequest) -> ExecuteRequest:
     image_count = count_message_images(request.messages)
     input_tokens = max(
         (
-            reservation_input_tokens(task_profile, model) + image_count * 512
+            reservation_input_tokens(task_profile, model)
+            + image_count * model.max_tokens_per_image
+            + estimate_tool_schema_tokens(request.tools, synthetic=model.synthetic)
             for model in models
             if model.enabled and (model_pool is None or model.id in model_pool)
         ),
@@ -965,7 +1037,7 @@ def chat_response(request: ChatCompletionRequest, result: ExecuteResult, created
 
 @app.post("/v1/requests", status_code=202)
 async def create_request_endpoint(request: ExecuteRequest) -> dict:
-    request_id, _ = submit(request)
+    request_id, _ = submit_with_allowance(reserve_execute_allowance(request), request)
     return {"request_id": request_id, "trace_id": request_id, "status": "queued"}
 
 
@@ -1549,10 +1621,24 @@ def companion_propose(body: CompanionProposeRequest):
 
 @app.post("/v1/companion/run")
 async def companion_run(body: CompanionRunRequest):
+    allowance_action = None
+    if body.execution_mode == "live" and any(
+        is_priced(model) for _, _, model in select_live_pool(get_store(), body.max_cost_usd)
+    ):
+        allowance_action = reserve_allowance(
+            "companion", body.max_cost_usd, short_label(body.prompt)
+        )
     try:
-        return await run_companion(get_store(), body)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+        result = await run_companion(get_store(), body)
+    except BaseException as exc:
+        if allowance_action is not None:
+            get_allowance().settle(allowance_action, None)
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        raise
+    if allowance_action is not None:
+        settle_allowance(allowance_action, result["budget"] or {"model_calls": 0})
+    return result
 
 
 @app.post("/v1/workflows/{request_id}/cancel")
@@ -1700,7 +1786,12 @@ def reconcile_allowance(request: AllowanceSettleInput) -> dict:
         if request.settle_at_reservation
         else int((request.cost_usd * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
     )
-    allowance.reconcile(request.action_id, cost)
+    try:
+        allowance.reconcile(request.action_id, cost)
+    except ValueError:  # a second click arrived first
+        raise HTTPException(
+            status_code=409, detail="That turn is not waiting on unknown usage"
+        ) from None
     return read_allowance()
 
 

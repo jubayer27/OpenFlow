@@ -23,6 +23,7 @@ export type Provider = {
     input_token_overhead?: number;
     supports_tools?: boolean;
     supports_vision?: boolean;
+    max_tokens_per_image?: number | null;
   }>;
 };
 

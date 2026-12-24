@@ -29,6 +29,7 @@ function providerMessage(code: string) {
     provider_stream_error: "The provider reported an error partway through its reply, so OpenFlow did not keep the partial answer. Usage is unknown and its reservation is held.",
     unsupported_provider_response: "The provider stopped without a usable answer, for example because of its own safety filter.",
     provider_timeout_usage_unknown: "The provider timed out and usage is unknown. The reservation is retained; inspect the request before retrying.",
+    provider_unreachable: "The provider could not be reached, so nothing was sent and nothing was charged. Check your connection, or start the local model, and try again.",
     provider_configuration_unavailable: "The saved provider or credential is unavailable. Check Connections and the local server's credential vault.",
     provider_model_substitution_unverified: "The provider returned a different model identity. The response was stopped rather than accepting an unverified substitution.",
     provider_prompt_too_long: "This message and its history are longer than the local model can read. Shorten the history or choose a model with a larger context.",

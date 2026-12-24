@@ -78,3 +78,48 @@ test("pages send protective headers and load without policy errors", async ({ pa
   }
   expect(errors).toEqual([]);
 });
+
+test("a cloud model priced at zero must be confirmed as free", async ({ page }) => {
+  await page.route("**/api/v1/providers/preview", route => route.fulfill({ json: { health: "metadata_accessible", models: [
+    { id: "free-model", context_limit: 8192, output_limit: 1024, input_usd_per_million: null, output_usd_per_million: null }] } }));
+  let body: { models: Record<string, unknown>[] } | undefined;
+  await page.route("**/api/v1/providers", route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { providers: [] } });
+    body = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: {} });
+  });
+  await page.goto("/providers");
+  await page.getByRole("button", { name: "Groq", exact: true }).click();
+  await page.getByLabel("Groq API key").fill("test-only-ui-secret");
+  await page.getByRole("button", { name: "Find models" }).click();
+  await page.getByLabel("Model", { exact: true }).fill("free-model");
+  const free = page.getByRole("checkbox", { name: "This model is free on my account." });
+  await page.getByLabel("Input price, USD per 1M tokens").fill("0");
+  await expect(free).toHaveCount(0);
+  await page.getByLabel("Output price, USD per 1M tokens").fill("0");
+  await page.getByRole("button", { name: "Connect Groq" }).click();
+  expect(body).toBeUndefined(); // the browser asks for the confirmation first
+  await free.check();
+  await page.getByRole("button", { name: "Connect Groq" }).click();
+  await expect(page.getByText("Groq connected.")).toBeVisible();
+  expect(body?.models[0]).toMatchObject({ free_quota_confirmed: true, input_micro_usd_per_1k: 0 });
+});
+
+test("images stay off for a paid model until their cost is entered", async ({ page }) => {
+  const model = { alias: "v", provider_model_id: "vision-model", supports_vision: true, input_micro_usd_per_1k: 150, output_micro_usd_per_1k: 600 };
+  let saved = { ...ollama, id: "cloud", name: "My cloud", local: false, kind: "openai", base_url: "https://api.openai.com/v1", models: ["cloud:v"], model_config: [model] };
+  await page.route("**/api/v1/local-llms/discover", route => route.fulfill({ json: { runtimes: [] } }));
+  await page.route("**/api/v1/providers", route => route.fulfill({ json: { providers: [saved] } }));
+  await page.route("**/api/v1/providers/cloud", route => {
+    const models = route.request().postDataJSON().models;
+    expect(models).toEqual([{ ...model, max_tokens_per_image: 3000 }]);
+    saved = { ...saved, model_config: models };
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/providers");
+  await expect(page.getByText("Images are off for vision-model")).toBeVisible();
+  await page.getByLabel("Most tokens for one image").fill("3000");
+  await page.getByRole("button", { name: "Turn images on" }).click();
+  await expect(page.getByText("Images are on for vision-model.")).toBeVisible();
+  await expect(page.getByText("Images are off for vision-model")).toHaveCount(0);
+});

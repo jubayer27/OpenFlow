@@ -3,15 +3,17 @@
 import json
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import RLock
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, create_engine, event, select
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, create_engine, event, or_, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 # Stamped into SQLite's user_version. Raise it with every change to the stored format, so that
 # the launcher backs up first and an older OpenFlow refuses data it does not understand.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class NewerDatabaseError(ValueError):
@@ -135,6 +137,10 @@ class ReservationRow(Base):
 class Store:
     def __init__(self, database_url: str | None = None):
         url = database_url or os.getenv("COMPUTEFLOW_DATABASE_URL", "sqlite:///./computeflow.db")
+        database = make_url(url).database if url.startswith("sqlite") else None
+        if database and database != ":memory:" and not Path(database).exists():
+            # Conversations are stored as plain text, so only this user may read the file.
+            os.close(os.open(database, os.O_CREAT | os.O_WRONLY, 0o600))
         self.engine = create_engine(
             url,
             connect_args={"check_same_thread": False, "timeout": 15.0}
@@ -367,11 +373,20 @@ class Store:
             session.commit()
 
     def recover_interrupted(self) -> int:
+        # A workflow that already failed once can still have a call in flight at the next crash,
+        # so look at the holds as well as at the request status.
         with Session(self.engine) as session:
             ids = list(
                 session.scalars(
                     select(RequestRow.id).where(
-                        RequestRow.status.in_(["queued", "planning", "executing"])
+                        or_(
+                            RequestRow.status.in_(["queued", "planning", "executing"]),
+                            RequestRow.id.in_(
+                                select(ReservationRow.request_id).where(
+                                    ReservationRow.state == "reserved"
+                                )
+                            ),
+                        )
                     )
                 )
             )

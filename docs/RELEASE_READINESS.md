@@ -1,6 +1,6 @@
 # Release readiness and research evidence
 
-Updated 2026-12-24 (CF-177, version 0.3.0).
+Updated 2026-12-24 (CF-178, version 0.3.1).
 
 **Target:** one person runs OpenFlow on their own macOS or Linux computer, with local models and optional cloud accounts. A public or shared deployment is outside this target. Do not expose the dashboard to a network.
 
@@ -9,8 +9,9 @@ Updated 2026-12-24 (CF-177, version 0.3.0).
 | Gate | Status | Evidence |
 | --- | --- | --- |
 | Offline reliability | Pass | Python tests, managed browser tests, Ruff, typecheck and production build. Counts are in `SESSION_LOG.md`. |
+| Spending limits | Pass in simulated tests | One conditional database update settles each charge, tested with two callers at once. The monthly limit covers Chat, Tasks, the file companion, `/v1/execute`, `/v1/requests` and the workflow proxy. `tests/test_cf178_limits.py`. Not compared with a provider's invoice |
 | Install, start, restart, stop | Automated | `scripts/check_first_start.py` runs in CI on `ubuntu-latest` and `macos-latest` with an empty home directory |
-| Real local models | Pass on Linux, small models | Ollama 0.40.25 with qwen3:1.7b, smollm2:360m and nomic-embed-text, 2026-12-24: setup, chat with a follow-up, a file edit that was reviewed and applied, a file question, Compound workflow and Agent. Not repeated on the owner's Mac |
+| Real local models | Pass on Linux, small models | Version 0.3.0 with Ollama 0.40.25 with qwen3:1.7b, smollm2:360m and nomic-embed-text, 2026-12-24: setup, chat with a follow-up, a file edit that was reviewed and applied, a file question, Compound workflow and Agent. Not repeated on the owner's Mac |
 | Real cloud providers | Partly checked | Earlier capped research calls covered OpenAI. The Anthropic and Gemini adapters are tested with recorded shapes only |
 | Safe updates | Pass | Automatic copy before a data change, restore, and refusal of newer data are tested |
 | Privacy | Pass | Delete one conversation, all saved content, or a provider and its key. A test searches the files on disk for the deleted text |
@@ -19,7 +20,11 @@ Updated 2026-12-24 (CF-177, version 0.3.0).
 
 ## Known limits
 
-- One API process and one user. Several processes on one database are not supported, and the launcher prevents it with a lock.
+- One API process and one user. Several processes on one database are not supported, and a lock on the SQLite file prevents it.
+- SQLite only. PostgreSQL is used by some tests, but its money columns end at 2,147 USD, its ID columns are shorter than the IDs the proxy accepts, and nothing runs its migrations.
+- The token bound behind every reservation holds for tokenizers that work on UTF-8 bytes, including those that normalize text first. Closed tokenizers (Claude, Gemini) cannot be checked, and text that a provider adds is covered only by the model's `input_token_overhead`.
+- A call that the provider refused with 401 or 429 keeps its hold until the owner settles it.
+- There is no automatic comparison with a provider's cost report, no metrics page and no container image.
 - Costs of cloud calls use the prices the owner entered. A provider may bill differently.
 - LM Studio discovery is tested with recorded shapes only.
 - Request history is kept until the owner deletes it. There is no automatic expiry.

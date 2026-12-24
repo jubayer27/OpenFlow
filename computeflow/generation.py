@@ -85,3 +85,18 @@ def provider_settings(settings: GenerationSettings):
         yield
     finally:
         _settings.reset(token)
+
+
+@contextmanager
+def patient_http():
+    """Wait up to 300 seconds for a provider's next bytes, unless a study set its own time.
+
+    A local model can need more than the 30-second default to load, and a buffered answer sends
+    nothing until it is complete. The request's own deadline still applies.
+    """
+    settings = current_settings()
+    if settings.http_timeout_seconds != GenerationSettings().http_timeout_seconds:
+        yield
+        return
+    with provider_settings(settings.model_copy(update={"http_timeout_seconds": 300.0})):
+        yield

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
-from sqlalchemy import Integer, String, Text, select, update
+from sqlalchemy import Integer, Row, String, Text, case, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -253,6 +253,13 @@ class Allowance:
             return AllowanceDecision(True, action_id, 0, message="No allowance configured")
         try:
             with Session(self.engine) as session, session.begin():
+                # A call that was refused before it was sent may be tried again under its name.
+                session.execute(
+                    delete(AllowanceReservationRow).where(
+                        AllowanceReservationRow.action_id == action_id,
+                        AllowanceReservationRow.state == "released",
+                    )
+                )
                 session.add(
                     AllowanceReservationRow(
                         action_id=action_id,
@@ -322,8 +329,31 @@ class Allowance:
             )
         return AllowanceDecision(False, action_id, 0, kind, scope_id, message, snap)
 
-    def _adjust(self, session: Session, row: AllowanceReservationRow, delta: int) -> None:
-        for scope_id in sorted(json.loads(row.scope_ids_json)):
+    @staticmethod
+    def _claim(session: Session, action_id: str, *states: str, **values: Any) -> Row | None:
+        """Change a reservation only if it is still in one of `states`, and return it.
+
+        The state check and the change are one statement, so of two callers that arrive
+        together exactly one gets the row and may change the month and day totals.
+        """
+        return session.execute(
+            update(AllowanceReservationRow)
+            .where(
+                AllowanceReservationRow.action_id == action_id,
+                AllowanceReservationRow.state.in_(states),
+            )
+            .values(**values)
+            .returning(
+                AllowanceReservationRow.scope_ids_json,
+                AllowanceReservationRow.reserved_micro_usd,
+                AllowanceReservationRow.label,
+            )
+            .execution_options(synchronize_session=False)
+        ).one_or_none()
+
+    @staticmethod
+    def _adjust(session: Session, scope_ids_json: str, delta: int) -> None:
+        for scope_id in sorted(json.loads(scope_ids_json)):
             session.execute(
                 update(AllowanceScopeRow)
                 .where(AllowanceScopeRow.scope_id == scope_id)
@@ -338,71 +368,78 @@ class Allowance:
         `reason` is a short code for why the cost is unknown, shown next to the hold.
         """
         with Session(self.engine) as session, session.begin():
-            row = session.get(AllowanceReservationRow, action_id)
-            if row is None or row.state != "reserved":
-                return row.state if row is not None else "missing"
-            if actual_micro_usd is None:
-                row.state = "uncertain"
-                if reason:
-                    row.label = f"{(row.label or 'turn')[:70]}{REASON_MARK}{reason[:40]}"
-            else:
-                self._adjust(session, row, actual_micro_usd - row.reserved_micro_usd)
-                row.state = "settled"
-                row.settled_micro_usd = actual_micro_usd
-            row.settled_at = _now()
-            return row.state
+            values: dict[str, Any] = {"state": "uncertain", "settled_at": _now()}
+            if actual_micro_usd is not None:
+                values |= {"state": "settled", "settled_micro_usd": actual_micro_usd}
+            row = self._claim(session, action_id, "reserved", **values)
+            if row is None:
+                current = session.get(AllowanceReservationRow, action_id)
+                return current.state if current is not None else "missing"
+            if actual_micro_usd is not None:
+                self._adjust(
+                    session, row.scope_ids_json, actual_micro_usd - row.reserved_micro_usd
+                )
+            elif reason:
+                label = f"{(row.label or 'turn')[:70]}{REASON_MARK}{reason[:40]}"
+                self._claim(session, action_id, "uncertain", label=label)
+            return values["state"]
 
     def tighten_uncertain_hold(self, action_id: str, bounded_micro_usd: int) -> str:
         """Stage-2 EOHT: monotonically ratchet an uncertain hold down to certified r_obs <= r_pre."""
         if bounded_micro_usd < 0:
             raise ValueError("Observational bound must be nonnegative")
         with Session(self.engine) as session, session.begin():
-            row = session.get(AllowanceReservationRow, action_id)
-            if row is None or row.state != "uncertain":
+            # Writing first locks the row, so the amount read back cannot change underneath.
+            row = self._claim(session, action_id, "uncertain", state="uncertain")
+            if row is None:
                 raise ValueError(f"Allowance action {action_id!r} is not uncertain")
             if bounded_micro_usd > row.reserved_micro_usd:
                 raise ValueError("Observational bound cannot exceed existing hold")
-            delta = bounded_micro_usd - row.reserved_micro_usd
-            if delta != 0:
-                self._adjust(session, row, delta)
-                row.reserved_micro_usd = bounded_micro_usd
-            return row.state
+            if bounded_micro_usd != row.reserved_micro_usd:
+                self._claim(session, action_id, "uncertain", reserved_micro_usd=bounded_micro_usd)
+                self._adjust(
+                    session, row.scope_ids_json, bounded_micro_usd - row.reserved_micro_usd
+                )
+            return "uncertain"
 
     def reconcile(self, action_id: str, actual_micro_usd: int) -> str:
         """Replace an uncertain hold with trusted late cost (or the reservation, by an operator)."""
         if actual_micro_usd < 0:
             raise ValueError("Cost must be nonnegative")
         with Session(self.engine) as session, session.begin():
-            row = session.get(AllowanceReservationRow, action_id)
-            if row is None or row.state != "uncertain":
+            row = self._claim(
+                session,
+                action_id,
+                "uncertain",
+                state="settled",
+                settled_micro_usd=actual_micro_usd,
+                settled_at=_now(),
+            )
+            if row is None:
                 raise ValueError(f"Allowance action {action_id!r} is not uncertain")
-            self._adjust(session, row, actual_micro_usd - row.reserved_micro_usd)
-            row.state = "settled"
-            row.settled_micro_usd = actual_micro_usd
-            row.settled_at = _now()
-            return row.state
+            self._adjust(session, row.scope_ids_json, actual_micro_usd - row.reserved_micro_usd)
+            return "settled"
 
     def release_unsent(self, action_id: str) -> bool:
         """Return a reservation whose turn never reached a provider."""
         with Session(self.engine) as session, session.begin():
-            row = session.get(AllowanceReservationRow, action_id)
-            if row is None or row.state != "reserved":
+            row = self._claim(
+                session, action_id, "reserved", state="released", settled_at=_now()
+            )
+            if row is None:
                 return False
-            self._adjust(session, row, -row.reserved_micro_usd)
-            row.state = "released"
-            row.settled_at = _now()
+            self._adjust(session, row.scope_ids_json, -row.reserved_micro_usd)
             return True
 
     def mark_interrupted(self) -> int:
         """After a restart, any still-reserved turn may have dispatched: keep it as uncertain."""
         with Session(self.engine) as session, session.begin():
-            rows = session.scalars(
-                select(AllowanceReservationRow).where(AllowanceReservationRow.state == "reserved")
-            ).all()
-            for row in rows:
-                row.state = "uncertain"
-                row.settled_at = _now()
-            return len(rows)
+            return session.execute(
+                update(AllowanceReservationRow)
+                .where(AllowanceReservationRow.state == "reserved")
+                .values(state="uncertain", settled_at=_now())
+                .execution_options(synchronize_session=False)
+            ).rowcount
 
     # Reads ------------------------------------------------------------------------------
     def snapshot(self, *, today: date | None = None) -> dict[str, Any]:
@@ -416,7 +453,6 @@ class Allowance:
             "wrap_up_fraction": settings["wrap_up_fraction"] if settings else 0.0,
         }
         with Session(self.engine) as session:
-            reservations = session.scalars(select(AllowanceReservationRow)).all()
             for kind, scope_id in (("month", month_scope(today)), ("day", day_scope(today))):
                 scope = session.get(AllowanceScopeRow, scope_id)
                 if scope is None:
@@ -425,21 +461,38 @@ class Allowance:
                         if settings and kind == "month"
                         else None
                     )
-                    out[kind] = None if cap is None else self._level(kind, scope_id, cap, 0, [])
+                    out[kind] = None if cap is None else self._level(kind, scope_id, cap, 0, {})
                     continue
-                mine = [r for r in reservations if scope_id in json.loads(r.scope_ids_json)]
                 out[kind] = self._level(
-                    kind, scope_id, scope.cap_micro_usd, scope.held_micro_usd, mine
+                    kind,
+                    scope_id,
+                    scope.cap_micro_usd,
+                    scope.held_micro_usd,
+                    self._totals(session, scope_id),
                 )
         return out
 
     @staticmethod
+    def _totals(session: Session, scope_id: str) -> dict[str, int]:
+        """Micro-USD per state in one month or day, added up by the database."""
+        amount = case(
+            (AllowanceReservationRow.state == "settled", AllowanceReservationRow.settled_micro_usd),
+            else_=AllowanceReservationRow.reserved_micro_usd,
+        )
+        rows = session.execute(
+            select(AllowanceReservationRow.state, func.coalesce(func.sum(amount), 0))
+            .where(AllowanceReservationRow.scope_ids_json.contains(f'"{scope_id}"', autoescape=True))
+            .group_by(AllowanceReservationRow.state)
+        )
+        return {state: int(total) for state, total in rows}
+
+    @staticmethod
     def _level(
-        kind: str, scope_id: str, cap: int, held: int, rows: list[AllowanceReservationRow]
+        kind: str, scope_id: str, cap: int, held: int, totals: dict[str, int]
     ) -> dict[str, Any]:
-        spent = sum(r.settled_micro_usd or 0 for r in rows if r.state == "settled")
-        uncertain = sum(r.reserved_micro_usd for r in rows if r.state == "uncertain")
-        active = sum(r.reserved_micro_usd for r in rows if r.state == "reserved")
+        spent = totals.get("settled", 0)
+        uncertain = totals.get("uncertain", 0)
+        active = totals.get("reserved", 0)
         return {
             "kind": kind,
             "scope_id": scope_id,

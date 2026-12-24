@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy.orm import Session
@@ -48,15 +49,23 @@ from computeflow.storage import ProviderConnectionRow, Store
 
 ANTHROPIC_VERSION = "2023-06-01"
 MAX_RESPONSE_BYTES = 2_000_000
+# Providers wrap each streamed token in its own JSON event, usually 200 to 400 bytes.
+RESPONSE_BYTES_PER_TOKEN = 2_048
 OLLAMA_DEFAULT_KEEP_ALIVE = "30m"
 _SHARED_CLIENTS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, dict[float, httpx.AsyncClient]
 ] = weakref.WeakKeyDictionary()
 
 
+def _response_limit(allowance: int) -> int:
+    """Raw bytes to accept for an answer of up to `allowance` tokens, which was already paid for."""
+    return MAX_RESPONSE_BYTES + RESPONSE_BYTES_PER_TOKEN * max(0, allowance)
+
+
 def make_client() -> httpx.AsyncClient:
+    seconds = current_settings().http_timeout_seconds
     return httpx.AsyncClient(
-        timeout=current_settings().http_timeout_seconds,
+        timeout=httpx.Timeout(seconds, connect=min(seconds, 30.0)),
         follow_redirects=False,
         trust_env=False,
         limits=httpx.Limits(
@@ -224,6 +233,17 @@ def _same_model(
     version = reported[len(base):]
     return bool(
         _DATED_VERSION.fullmatch(version) or (gemini and _GEMINI_VERSION.fullmatch(version))
+    )
+
+
+# No connection was opened, so no request left this computer.
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def _unreachable() -> ProviderObservation:
+    """The provider never got the request, so its usage is known to be zero."""
+    return ProviderObservation(
+        None, Usage(input_tokens=0, output_tokens=0), "error", "provider_unreachable"
     )
 
 
@@ -489,6 +509,11 @@ async def _generate_openai_compatible(
         if ollama_reasoning_effort is not None:
             payload["reasoning_effort"] = ollama_reasoning_effort
 
+    # OpenAI's tiers have different prices. Without this field the project's own default applies.
+    checks_tier = urlsplit(config["base_url"]).hostname == "api.openai.com"
+    if checks_tier:
+        payload["service_tier"] = "default"
+
     usage = None
     is_local = config.get("kind") in LOCAL_KINDS
     try:
@@ -510,6 +535,7 @@ async def _generate_openai_compatible(
                 reported_model: str | None = None
                 finish: str | None = None
                 saw_done = False
+                other_tier = False
                 total_bytes = 0
                 guard = (
                     StreamBudgetGuard(
@@ -522,7 +548,7 @@ async def _generate_openai_compatible(
                 )
                 async for line in response.aiter_lines():
                     total_bytes += len(line.encode("utf-8"))
-                    if total_bytes > MAX_RESPONSE_BYTES:
+                    if total_bytes > _response_limit(allowance):
                         return ProviderObservation(None, None, "error", "provider_response_too_large")
                     stripped = line.strip()
                     if not stripped or not stripped.startswith("data:"):
@@ -534,10 +560,14 @@ async def _generate_openai_compatible(
                     ev = json.loads(raw_data)
                     if isinstance(ev.get("model"), str):
                         reported_model = ev["model"]
+                    if checks_tier and ev.get("service_tier") not in (None, "default"):
+                        other_tier = True
                     if ev.get("usage") is not None:
                         usage = normalized_usage(
                             ev["usage"], accept_usd_cost=config["kind"] == "openrouter"
                         )
+                    if other_tier:
+                        usage = None  # billed at a price this model does not have
                     choices = ev.get("choices") or []
                     if choices and isinstance(choices[0], dict):
                         c0 = choices[0]
@@ -626,10 +656,12 @@ async def _generate_openai_compatible(
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body.extend(chunk)
-                if len(body) > MAX_RESPONSE_BYTES:
+                if len(body) > _response_limit(allowance):
                     return ProviderObservation(None, None, "error", "provider_response_too_large")
         data = json.loads(body)
         usage = normalized_usage(data.get("usage"), accept_usd_cost=config["kind"] == "openrouter")
+        if checks_tier and data.get("service_tier") not in (None, "default"):
+            usage = None  # billed at a price this model does not have
         if usage is None and is_local:
             p_eval = data.get("prompt_eval_count")
             c_eval = data.get("eval_count")
@@ -664,6 +696,8 @@ async def _generate_openai_compatible(
         return ProviderObservation(
             _redact(answer, key), usage, finish, reported_model_id=safe_model
         )
+    except NOT_SENT:
+        return _unreachable()
     except httpx.TimeoutException:
         return ProviderObservation(None, None, "error", "provider_timeout_usage_unknown")
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
@@ -810,7 +844,7 @@ async def _generate_anthropic(
                 )
                 async for line in response.aiter_lines():
                     total_bytes += len(line.encode("utf-8"))
-                    if total_bytes > MAX_RESPONSE_BYTES:
+                    if total_bytes > _response_limit(allowance):
                         return ProviderObservation(None, None, "error", "provider_response_too_large")
                     stripped = line.strip()
                     if not stripped.startswith("data:"):
@@ -934,7 +968,7 @@ async def _generate_anthropic(
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body.extend(chunk)
-                if len(body) > MAX_RESPONSE_BYTES:
+                if len(body) > _response_limit(allowance):
                     return ProviderObservation(None, None, "error", "provider_response_too_large")
         data = json.loads(body)
         usage = _normalized_anthropic_usage(data.get("usage"))
@@ -973,6 +1007,8 @@ async def _generate_anthropic(
             reported_model_id=safe_model,
             tool_calls=tuple(tool_calls),
         )
+    except NOT_SENT:
+        return _unreachable()
     except httpx.TimeoutException:
         return ProviderObservation(None, None, "error", "provider_timeout_usage_unknown")
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
@@ -1112,7 +1148,7 @@ async def _generate_gemini(
                 )
                 async for line in response.aiter_lines():
                     total_bytes += len(line.encode("utf-8"))
-                    if total_bytes > MAX_RESPONSE_BYTES:
+                    if total_bytes > _response_limit(allowance):
                         return ProviderObservation(None, None, "error", "provider_response_too_large")
                     stripped = line.strip()
                     if not stripped.startswith("data:"):
@@ -1215,7 +1251,7 @@ async def _generate_gemini(
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body.extend(chunk)
-                if len(body) > MAX_RESPONSE_BYTES:
+                if len(body) > _response_limit(allowance):
                     return ProviderObservation(None, None, "error", "provider_response_too_large")
         data = json.loads(body)
         usage = _normalized_gemini_usage(data.get("usageMetadata"))
@@ -1256,6 +1292,8 @@ async def _generate_gemini(
             reported_model_id=_safe_reported_model(reported, key),
             tool_calls=tuple(tool_calls),
         )
+    except NOT_SENT:
+        return _unreachable()
     except httpx.TimeoutException:
         return ProviderObservation(None, None, "error", "provider_timeout_usage_unknown")
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
@@ -1433,7 +1471,7 @@ async def _generate_ollama_native(
                 )
                 async for line in response.aiter_lines():
                     total_bytes += len(line.encode("utf-8"))
-                    if total_bytes > MAX_RESPONSE_BYTES:
+                    if total_bytes > _response_limit(allowance):
                         return ProviderObservation(None, None, "error", "provider_response_too_large")
                     if not line.strip():
                         continue
@@ -1490,7 +1528,7 @@ async def _generate_ollama_native(
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body.extend(chunk)
-                if len(body) > MAX_RESPONSE_BYTES:
+                if len(body) > _response_limit(allowance):
                     return ProviderObservation(None, None, "error", "provider_response_too_large")
         data = json.loads(body)
         usage = _ollama_usage(data)
@@ -1506,6 +1544,8 @@ async def _generate_ollama_native(
         if prompt_truncation_suspected(prompt_chars, usage):
             return ProviderObservation(None, usage, "error", "provider_prompt_truncated", safe_model)
         return ProviderObservation(_redact(answer, key), usage, finish, reported_model_id=safe_model)
+    except NOT_SENT:
+        return _unreachable()
     except httpx.TimeoutException:
         return ProviderObservation(None, None, "error", "provider_timeout_usage_unknown")
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):

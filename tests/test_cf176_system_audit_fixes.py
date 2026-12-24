@@ -35,7 +35,9 @@ PAID = {"provider_scope": "cloud_and_local", "max_cost_usd": "0.05"}
 
 
 def _clear() -> None:
-    for name in ("get_store", "get_service", "get_experiments", "get_workflows"):
+    for name in (
+        "get_store", "get_service", "get_experiments", "get_workflows", "get_workflow_proxy",
+    ):
         getattr(getattr(api, name), "cache_clear", lambda: None)()
 
 

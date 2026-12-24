@@ -20,6 +20,10 @@ from typing import IO
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
 STARTUP_TIMEOUT_SECONDS = 240
+# The API gives open answers 20 seconds to finish, so that their real cost is recorded, and then
+# up to 10 seconds to calls whose reader has already left.
+OPEN_ANSWER_SECONDS = 20
+STOP_TIMEOUT_SECONDS = OPEN_ANSWER_SECONDS + 15
 
 
 def is_port_open(host: str, port: int) -> bool:
@@ -132,7 +136,7 @@ def stop(processes: list[subprocess.Popen]) -> None:
             process.terminate()
     for process in reversed(processes):
         try:
-            process.wait(timeout=8)
+            process.wait(timeout=STOP_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
@@ -194,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         key = env.get("COMPUTEFLOW_API_KEY") or secrets.token_urlsafe(32)
         env.update(
             COMPUTEFLOW_API_KEY=key,
+            COMPUTEFLOW_DATABASE_LOCK_HELD="1",
             COMPUTEFLOW_API_URL=api_url,
             COMPUTEFLOW_ALLOWED_HOSTS="127.0.0.1,localhost",
             COMPUTEFLOW_DASHBOARD_HOSTS="127.0.0.1,localhost",
@@ -236,6 +241,10 @@ def main(argv: list[str] | None = None) -> int:
                 HOST,
                 "--port",
                 str(args.api_port),
+                "--limit-concurrency",
+                "100",
+                "--timeout-graceful-shutdown",
+                str(OPEN_ANSWER_SECONDS),
             ],
             cwd=ROOT,
             env=env,

@@ -85,11 +85,17 @@ export function LocalSetup({ providers, onSaved }: { providers: Provider[]; onSa
   </div>;
 }
 
+/** Shown only when both prices are zero: a zero price would otherwise hide real charges from every limit. */
+export function FreeQuota({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return <label className="task-check"><input type="checkbox" required checked={checked} onChange={e => onChange(e.target.checked)} />
+    <span>This model is free on my account. Spending limits will count it as $0.</span></label>;
+}
+
 /** Key first, then a model from the provider's own list, then the limits and prices used for budgets. */
 export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<void> }) {
   const [kind, setKind] = useState("");
   const [models, setModels] = useState<Advertised[] | null>(null);
-  const [form, setForm] = useState({ id: "", tier: "medium", context: "", output: "", input: "", out: "" });
+  const [form, setForm] = useState({ id: "", tier: "medium", context: "", output: "", input: "", out: "", free: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = useRef<HTMLInputElement>(null);
@@ -97,13 +103,14 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
 
   function choose(next: string) {
     if (key.current) key.current.value = "";
-    setKind(next); setModels(null); setError(""); setForm({ id: "", tier: "medium", context: "", output: "", input: "", out: "" });
+    setKind(next); setModels(null); setError(""); setForm({ id: "", tier: "medium", context: "", output: "", input: "", out: "", free: false });
   }
   function pick(id: string) {
     const m = models?.find(item => item.id === id);
     setForm(previous => ({ ...previous, id, context: String(m?.context_limit ?? ""), output: String(m?.output_limit ?? ""),
-      input: m?.input_usd_per_million ?? "", out: m?.output_usd_per_million ?? "" }));
+      input: m?.input_usd_per_million ?? "", out: m?.output_usd_per_million ?? "", free: false }));
   }
+  const zeroPriced = form.input !== "" && form.out !== "" && Number(form.input) === 0 && Number(form.out) === 0;
   async function findModels() {
     setBusy(true); setError("");
     try {
@@ -122,6 +129,7 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
         alias: alias(form.id), provider_model_id: form.id, tier: form.tier,
         context_limit: Number(form.context), output_limit: Number(form.output),
         input_micro_usd_per_1k: microPer1k(form.input), output_micro_usd_per_1k: microPer1k(form.out),
+        ...(zeroPriced && form.free ? { free_quota_confirmed: true } : {}),
         price_source: provider.prices, price_checked_on: new Date().toISOString().slice(0, 10),
         token_parameter: kind === "openai" || kind === "groq" ? "max_completion_tokens" : "max_tokens",
       }] });
@@ -150,7 +158,8 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
           <label>Longest reply, tokens<input required type="number" min="1" value={form.output} onChange={e => setForm({ ...form, output: e.target.value })} /></label>
           <label>Use it for<select value={form.tier} onChange={e => setForm({ ...form, tier: e.target.value })}>
             <option value="small">Simple work</option><option value="medium">Everyday work</option><option value="large">Hard work</option></select></label>
-        </div></>}
+        </div>
+        {zeroPriced && <FreeQuota checked={form.free} onChange={free => setForm({ ...form, free })} />}</>}
       {error && <p className="notice error" role="alert">{error}</p>}
       <div className="button-row"><button type="button" className="button secondary" disabled={busy} onClick={() => choose("")}>Cancel</button>
         <button className="button primary" disabled={busy || Boolean(models && !models.some(m => m.id === form.id))}>

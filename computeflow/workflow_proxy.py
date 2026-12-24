@@ -36,7 +36,6 @@ import asyncio
 import hashlib
 import inspect
 import json
-import math
 import os
 import time
 from collections import OrderedDict
@@ -53,7 +52,8 @@ from sqlalchemy.orm import Session
 
 from computeflow import live_provider
 from computeflow.adaptive_policy import AdaptiveConformalPolicy, RollingQuantilePolicy
-from computeflow.connections import configured_models
+from computeflow.allowance import Allowance
+from computeflow.connections import LONG_PROMPT_TOKENS, configured_models
 from computeflow.contracts import (
     ChatMessage,
     ComputeBudget,
@@ -64,12 +64,20 @@ from computeflow.contracts import (
     context_text,
     count_message_images,
 )
-from computeflow.generation import CallOptions, NamedToolChoice, ResponseFormat, call_options
+from computeflow.generation import (
+    CallOptions,
+    NamedToolChoice,
+    ResponseFormat,
+    call_options,
+    patient_http,
+)
 from computeflow.planner import (
     estimate_cost,
     estimate_tool_schema_tokens,
     profile,
     reservation_input_tokens,
+    token_bound,
+    with_billed_cost,
 )
 from computeflow.provider import ProviderObservation
 from computeflow.registry import catalog
@@ -109,6 +117,43 @@ def _legacy_denial_requested(headers: dict[str, str]) -> bool:
     if (headers.get("x-openflow-denial-status") or "").strip() == "429":
         return True
     return os.getenv("OPENFLOW_PROXY_LEGACY_429", "").strip().lower() in ("1", "true", "yes")
+
+
+def _cost_of(usage: Usage, model: ModelDescriptor) -> int:
+    """What the workflow ledger settles, so that the month and day record the same amount."""
+    if usage.reported_cost_micro_usd is not None:
+        return usage.reported_cost_micro_usd
+    return estimate_cost(model, usage.input_tokens, usage.output_tokens)
+
+
+def stream_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tool calls as a streamed delta, where OpenAI clients need each call's index."""
+    return [{"index": index, **call} for index, call in enumerate(tool_calls)]
+
+
+def is_priced(model: ModelDescriptor) -> bool:
+    return bool(model.input_micro_usd_per_1k or model.output_micro_usd_per_1k)
+
+
+def _allowance_action(action_id: str) -> str:
+    """The proxied call's name in the month and day allowance, which keeps short names."""
+    name = f"proxy:{action_id}"
+    return name if len(name) <= 80 else f"proxy:{hashlib.sha256(action_id.encode()).hexdigest()}"
+
+
+def _duplicate_action(workflow_id: str, action_id: str) -> tuple[int, dict[str, Any], dict[str, str]]:
+    return (
+        409,
+        {
+            "error": {
+                "message": f"Action {action_id!r} was already submitted; it is not dispatched again.",
+                "type": "invalid_request_error",
+                "code": "duplicate_action_id",
+            },
+            "openflow": {"workflow_id": workflow_id, "action_id": action_id},
+        },
+        {"X-OpenFlow-Workflow-Id": workflow_id, **NO_RETRY_HEADERS},
+    )
 
 
 def _parse_int_header(headers: dict[str, str], name: str, default: int, *, lo: int, hi: int) -> int:
@@ -230,8 +275,10 @@ class WorkflowProxy:
         models: tuple[ModelDescriptor, ...] | None = None,
         state_db_path: Path | None = None,
         max_cached_workflows: int = 512,
+        allowance: Allowance | None = None,
     ) -> None:
         self.store = store
+        self.allowance = allowance  # month and day limit shared with every other paid route
         self.adaptive_policy = adaptive_policy or AdaptiveConformalPolicy(
             severe_exceedance_tokens=100,
             state_db_path=state_db_path,
@@ -539,7 +586,7 @@ class WorkflowProxy:
         preempt_only_unclosed_thinking: bool = False,
     ) -> ProviderObservation:
         if self._upstream is None:
-            with call_options(options):
+            with call_options(options), patient_http():
                 return await self._default_upstream(
                     model,
                     messages,
@@ -755,10 +802,24 @@ class WorkflowProxy:
 
         # Conservative pre-dispatch token & cost reservation (including images, tool schemas, and ACI buffer).
         dispatch_text = context_text(messages)
-        image_tokens = count_message_images(messages) * 512
+        image_count = count_message_images(messages)
+        if image_count and not model.supports_vision and is_priced(model):
+            return None, (
+                400,
+                {
+                    "error": {
+                        "message": "This model has no image support saved, so what an image costs "
+                        "is unknown. Add its most tokens per image in Connections.",
+                        "type": "invalid_request_error",
+                        "code": "image_cost_unknown",
+                    }
+                },
+                NO_RETRY_HEADERS,
+            )
+        image_tokens = image_count * model.max_tokens_per_image
         tool_tokens = estimate_tool_schema_tokens(tools, synthetic=model.synthetic)
         format_tokens = (
-            math.ceil(len(options.response_format.model_dump_json()) / 2)
+            token_bound(options.response_format.model_dump_json())
             if options.response_format is not None and options.response_format.json_schema
             else 0
         )
@@ -768,6 +829,19 @@ class WorkflowProxy:
             + tool_tokens
             + format_tokens
         )
+        if is_priced(model) and base_input_tokens > LONG_PROMPT_TOKENS:
+            return None, (
+                400,
+                {
+                    "error": {
+                        "message": f"This prompt could reach {base_input_tokens:,} tokens. Providers "
+                        f"charge more above {LONG_PROMPT_TOKENS:,}, so it is not sent.",
+                        "type": "invalid_request_error",
+                        "code": "context_length_exceeded",
+                    }
+                },
+                NO_RETRY_HEADERS,
+            )
         base_reserved = base_input_tokens + max_tokens
         if requested_policy == "adaptive_conformal":
             reserved_tokens = self.adaptive_policy.adjust_token_reservation(
@@ -781,7 +855,13 @@ class WorkflowProxy:
             reserved_tokens = base_reserved
 
         reserved_cost = estimate_cost(model, base_input_tokens, max(1, reserved_tokens - base_input_tokens))
-        action_id = (headers.get("x-openflow-action-id") or f"{workflow_id}:{uuid4().hex[:12]}").strip()
+        idempotency_key = (headers.get("idempotency-key") or "").strip()
+        call_name = (
+            hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:32]
+            if idempotency_key
+            else uuid4().hex[:12]
+        )
+        action_id = (headers.get("x-openflow-action-id") or f"{workflow_id}:{call_name}").strip()
         plan = Plan(
             model_id=model.id,
             tier=model.tier,
@@ -797,20 +877,49 @@ class WorkflowProxy:
         if duplicate:
             # A repeated action ID is an idempotency conflict, not a budget decision: the
             # original call was already reserved and must not be dispatched twice.
-            return None, (
-                409,
-                {
-                    "error": {
-                        "message": f"Action {action_id!r} was already submitted; it is not dispatched again.",
-                        "type": "invalid_request_error",
-                        "code": "duplicate_action_id",
+            return None, _duplicate_action(workflow_id, action_id)
+
+        # The month and day limit comes first; a workflow denial below gives it straight back.
+        allowance_action = None
+        if self.allowance is not None and reserved_cost > 0 and not model.synthetic:
+            allowance_action = _allowance_action(action_id)
+            try:
+                decision = self.allowance.reserve(
+                    allowance_action, reserved_cost, label=f"Workflow {workflow_id}"
+                )
+            except ValueError:  # an identical call is being admitted right now
+                return None, _duplicate_action(workflow_id, action_id)
+            if not decision.admitted:
+                overhead_ms = round((time.monotonic() - t_enter) * 1000.0, 2)
+                return None, (
+                    LEGACY_DENIAL_STATUS if _legacy_denial_requested(headers) else DENIAL_STATUS,
+                    {
+                        "error": {
+                            "message": decision.message,
+                            "type": "openflow_budget_rejected",
+                            "code": "allowance_denied",
+                            "denial_kind": decision.kind,
+                            "retryable": "after_reconciliation" if decision.kind == "hold" else False,
+                        },
+                        "openflow": {
+                            "workflow_id": workflow_id,
+                            "action_id": action_id,
+                            "blocking_scope": decision.blocking_scope,
+                            "allowance": decision.snapshot,
+                            "proxy_overhead_ms": overhead_ms,
+                        },
                     },
-                    "openflow": {"workflow_id": workflow_id, "action_id": action_id},
-                },
-                {"X-OpenFlow-Workflow-Id": workflow_id, **NO_RETRY_HEADERS},
-            )
+                    {
+                        "X-OpenFlow-Workflow-Id": workflow_id,
+                        "X-OpenFlow-Reject-Code": "allowance_denied",
+                        "X-OpenFlow-Denial-Kind": decision.kind or "exhausted",
+                        **NO_RETRY_HEADERS,
+                    },
+                )
 
         if not ledger.reserve(action_id, plan, estimated_latency_ms=estimated_latency_ms):
+            if allowance_action is not None:
+                self.allowance.release_unsent(allowance_action)
             snap = ledger.snapshot()
             overhead_ms = round((time.monotonic() - t_enter) * 1000.0, 2)
             cum_overhead = round(self._workflow_overhead_ms.get(workflow_id, 0.0) + overhead_ms, 2)
@@ -855,6 +964,7 @@ class WorkflowProxy:
             "base_reserved": base_reserved,
             "plan": plan,
             "ledger": ledger,
+            "allowance_action": allowance_action,
             "budget": budget,
             "preempt_tokens": preempt_tokens,
             "preempt_only_unclosed_thinking": preempt_only_unclosed_thinking,
@@ -863,6 +973,18 @@ class WorkflowProxy:
             "client_wants_stream": bool(body.get("stream", False)),
             "headers": headers,
         }, None
+
+    def _settle_allowance(
+        self, ctx: dict[str, Any], cost_micro_usd: int | None, *, reason: str | None = None
+    ) -> None:
+        if ctx["allowance_action"] is not None:
+            self.allowance.settle(ctx["allowance_action"], cost_micro_usd, reason=reason)
+
+    def _settle_lost(self, ctx: dict[str, Any]) -> None:
+        """The call ended without an answer to read, so its usage is unknown."""
+        ctx["ledger"].settle(ctx["action_id"], None, ctx["model"])
+        self._hold_since[ctx["action_id"]] = time.time()
+        self._settle_allowance(ctx, None)
 
     def _settle_and_build_response(
         self,
@@ -890,20 +1012,18 @@ class WorkflowProxy:
             )
 
         ledger.settle(action_id, settle_usage, model, actual_latency_ms=round(upstream_ms))
-        if settle_usage is None or not settle_usage.known:
+        usage_known = settle_usage is not None and settle_usage.known
+        if not usage_known:
             self._hold_since[action_id] = time.time()
+        actual_cost = _cost_of(settle_usage, model) if usage_known else None
+        self._settle_allowance(ctx, actual_cost, reason=obs.error)
 
         tool_budget_rejected = bool(
             obs.tool_calls and not ledger.reserve_tool(len(obs.tool_calls))
         )
 
         snap = ledger.snapshot()
-        if settle_usage is not None and settle_usage.known:
-            actual_cost = (
-                settle_usage.reported_cost_micro_usd
-                if settle_usage.reported_cost_micro_usd is not None
-                else estimate_cost(model, settle_usage.input_tokens, settle_usage.output_tokens)
-            )
+        if usage_known and obs.error != "provider_unreachable":
             self.adaptive_policy.observe(
                 provider_key,
                 reserved_tokens=plan.reserved_tokens,
@@ -972,7 +1092,9 @@ class WorkflowProxy:
                         "cumulative_proxy_overhead_ms": cum_overhead,
                     },
                 },
-                resp_headers,
+                # The call may have been paid for, so a client must not repeat it by itself.
+                resp_headers if usage_known and not settle_usage.total_tokens
+                else {**resp_headers, **NO_RETRY_HEADERS},
             )
 
         created = int(time.time())
@@ -982,7 +1104,7 @@ class WorkflowProxy:
                 "completion_tokens": settle_usage.output_tokens,
                 "total_tokens": settle_usage.total_tokens,
             }
-            if (settle_usage is not None and settle_usage.known)
+            if usage_known
             else None
         )
         msg_payload: dict[str, Any] = {"role": "assistant", "content": obs.answer or "" if is_preempted else obs.answer}
@@ -1048,8 +1170,7 @@ class WorkflowProxy:
                 preempt_only_unclosed_thinking=ctx["preempt_only_unclosed_thinking"],
             )
         except BaseException:
-            ctx["ledger"].settle(ctx["action_id"], None, ctx["model"])
-            self._hold_since[ctx["action_id"]] = time.time()
+            self._settle_lost(ctx)
             raise
         upstream_ms = (time.monotonic() - t_up_start) * 1000.0
         return self._settle_and_build_response(ctx, obs, t_enter, upstream_ms)
@@ -1099,8 +1220,7 @@ class WorkflowProxy:
                     preempt_only_unclosed_thinking=ctx["preempt_only_unclosed_thinking"],
                 )
             except BaseException:
-                ctx["ledger"].settle(ctx["action_id"], None, ctx["model"])
-                self._hold_since[ctx["action_id"]] = time.time()
+                self._settle_lost(ctx)
                 raise
             finally:
                 await delta_queue.put(None)
@@ -1150,7 +1270,7 @@ class WorkflowProxy:
                 final_delta["role"] = "assistant"
                 final_delta["content"] = msg["content"]
             if msg.get("tool_calls"):
-                final_delta["tool_calls"] = msg["tool_calls"]
+                final_delta["tool_calls"] = stream_tool_calls(msg["tool_calls"])
             final_chunk: dict[str, Any] = {
                 "id": payload["id"],
                 "object": "chat.completion.chunk",
@@ -1170,6 +1290,11 @@ class WorkflowProxy:
             yield "data: [DONE]\n\n"
 
         return 200, None, initial_headers, sse_generator()
+
+    async def shutdown(self, wait_seconds: float = 10.0) -> None:
+        """Let calls whose client has gone finish, so that their real usage is recorded."""
+        if self._stream_tasks:
+            await asyncio.wait(set(self._stream_tasks), timeout=wait_seconds)
 
     def inspect_workflow(self, workflow_id: str) -> dict[str, Any] | None:
         ledger = self._ledgers.get(workflow_id)
@@ -1258,6 +1383,14 @@ class WorkflowProxy:
         # Price the late usage with the model that was actually reserved, not the pool's first model.
         model = self._priced_model(model_id or plan.model_id)
         result = ledger.reconcile_uncertain(action_id, usage, model)
+        if self.allowance is not None:
+            try:
+                self.allowance.reconcile(
+                    _allowance_action(action_id),
+                    _cost_of(with_billed_cost(model, usage) or usage, model),
+                )
+            except ValueError:
+                pass  # free, made before a limit was set, or already settled in the dashboard
         self._hold_since.pop(action_id, None)
         self.store.event(
             workflow_id,
