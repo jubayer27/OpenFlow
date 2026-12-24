@@ -88,7 +88,7 @@ export function costLabel(result: Result): string {
   if (!result.budget.model_calls) return "No model call";
   if (result.budget.usage_status !== "known" || result.cost_micro_usd == null) return "Usage unresolved";
   if (result.cost_basis === "provider_reported") return `Provider reported ${usd(result.cost_micro_usd)}`;
-  if (result.cost_basis === "user_price_estimate") return `Price estimate ${usd(result.cost_micro_usd)}`;
+  if (["user_price_estimate", "owner_attested_free_quota_invoice_not_verified", "local_zero_or_user_unverified"].includes(result.cost_basis ?? "")) return `Price estimate ${usd(result.cost_micro_usd)}`;
   return "Cost basis unknown";
 }
 export const shortId = (id: string) => id.slice(0, 8);

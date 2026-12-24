@@ -4,7 +4,7 @@ OpenFlow is a single-user workspace. The dashboard, API, conversation database, 
 
 ## Install and start
 
-Use macOS or Linux, including a Linux environment under WSL. The launcher uses Python 3.12+, uv, and Node.js 24 LTS or a compatible newer LTS with npm. The current install was exercised on macOS. For WSL, run local inference runtimes where their loopback API is reachable from the same Linux environment.
+Use macOS or Linux, including a Linux environment under WSL. The launcher uses Python 3.12+, uv, and Node.js 24 LTS or a compatible newer LTS with npm. An automated check runs this install, a restart and a stop on macOS and Ubuntu. For WSL, run local inference runtimes where their loopback API is reachable from the same Linux environment.
 
 From the OpenFlow source directory:
 
@@ -12,7 +12,7 @@ From the OpenFlow source directory:
 ./openflow --install
 ```
 
-This installs dependencies from the repository locks, builds the dashboard, and opens the workspace at `http://127.0.0.1:3000`. On later starts, run `./openflow`. Press Ctrl+C in the terminal to stop both services. After updating source, run with `--build` to regenerate the dashboard. Use `--no-browser` when the browser cannot open automatically.
+This installs dependencies from the repository locks, builds the dashboard, and opens the workspace at `http://127.0.0.1:3000`. On later starts, run `./openflow`. Press Ctrl+C in the terminal to stop both services. After updating source, run with `--install` to update the dependencies and the dashboard. Use `--no-browser` when the browser cannot open automatically.
 
 For alternate ports or a private data directory on a local drive:
 
@@ -26,7 +26,7 @@ The launcher creates a new data directory with owner-only permissions and holds 
 
 The first visit opens **Quick setup**, which covers local models, an optional cloud provider and a monthly limit for paid Chat messages and Tasks. Reopen it from **Settings**. The details below explain each choice.
 
-1. **Start on your computer.** Run Ollama or LM Studio with a downloaded model. Quick setup and **Connections** list the models they find, and you choose which to connect. Discovery checks metadata and does not send prompts. Inference stays local when the runtime itself serves a downloaded model locally. Ollama cloud-tagged models are excluded from local discovery and registration. For offline use, disable Ollama's cloud features and use local endpoints you control. [Ollama local-only setup](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+1. **Start on your computer.** Run Ollama or LM Studio with a downloaded model. Quick setup and **Connections** list the models they find, and you choose which to connect. Discovery checks metadata and does not send prompts. Inference stays local when the runtime itself serves a downloaded model locally. Models that Ollama reports as embedding-only are left out, because they cannot answer a message. When you download another model later, **Connections** offers to add it. Ollama cloud-tagged models are excluded from local discovery and registration. For offline use, disable Ollama's cloud features and use local endpoints you control. [Ollama local-only setup](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 2. **Add a cloud account.** Under **Connections**, choose OpenAI API, Google Gemini, Anthropic, OpenRouter, Groq, NVIDIA NIM, or an administrator-approved custom endpoint. Use an API key for the provider project you intend to use. OpenAI here uses the Chat Completions API. Paste the key, choose a model from the list, then confirm its limits and the rates that apply to your API project. Use **Manual setup** for several models, cache prices or a custom endpoint. **Test connection** checks advertised model IDs without running inference. [OpenAI API reference](https://developers.openai.com/api/reference/resources/chat) · [Gemini API billing](https://ai.google.dev/gemini-api/docs/billing)
 3. **Choose the scope for the turn.** **On this computer** keeps OpenFlow dispatches inside configured local runtimes. **Local and free APIs** also allows enabled models with both configured input and output prices at zero. Confirm your account's free API quota and billing behavior before selecting it. **Local and cloud APIs** permits the mixed pool and requires a positive USD cap. Credentials are saved separately from chat content. [OpenAI account billing](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)
 4. **Choose the policy.** **Daily · One call** selects by estimated reservation cost among feasible models and requests lower reasoning overhead from Ollama. **Verify & adapt** can make a second call when the policy allows it and the remaining budget fits. **Higher tier first** uses your assigned tiers. See the model and usage receipt under each reply.
@@ -35,7 +35,7 @@ Paid API usage follows the account tied to the key, including applicable credits
 
 ## Work on a saved task
 
-Open **Tasks**, describe what you want done, and choose a model routing option. Open **Saved tasks** to pick up an earlier conversation. For an existing project, start with `./openflow --workspace-dir "/path/to/project"` and choose the files the task needs from **Workspace files**. The picker can attach source and plain text, extract text from Word `.docx` files, or send an image to a compatible vision model. Choose an existing text or source file under **File to edit** when you want a direct edit. Review the proposed diff and select **Apply this edit**. If the file changes after the proposal, run the task again. Each edit covers one file.
+Open **Tasks**, describe what you want done, and choose a model routing option. Open **Saved tasks** to pick up an earlier conversation. For an existing project, start with `./openflow --workspace-dir "/path/to/project"` and choose the files the task needs from **Workspace files**. The picker can attach source and plain text, extract text from Word `.docx` files, or send an image to a compatible vision model. Choose an existing text or source file under **File to edit** when you want a direct edit. Review the proposed diff and select **Apply this edit**. If the file changes after the proposal, run the task again. One edit can cover up to four files.
 
 - **On this device** is the default. OpenFlow sends the task and selected files only to configured local models.
 - **Local and zero-price APIs** uses configured zero rates. Confirm the provider account's quota and billing terms. **Local and paid APIs** requires a positive per-run cap. Both routes can send the current description and a limited amount of earlier cloud-eligible text. They require approval to send current file excerpts or images. A task's local-only and file-based exchanges stay out of later cloud prompts.
@@ -62,7 +62,11 @@ With the launcher stopped, create and restore the paired backup using the actual
 ./openflow --data-dir "$HOME/OpenFlow restored"
 ```
 
-Use new destination directories. The backup includes the key in an owner-only folder. Keep that folder on private encrypted storage. Delete conversation content from **History and privacy** in Chat. Accounting and retry protection remain, and older backups may still contain previous content.
+Use new destination directories. The backup includes the key in an owner-only folder. Keep that folder on private encrypted storage. Delete one conversation from **History and privacy** in Chat, or every chat, task, answer and workflow file at once from **Settings**. Costs, connections and settings remain, and older backups still contain previous content.
+
+**Connections** can delete a provider together with its saved key. Its name and prices stay on record so that earlier costs remain explained.
+
+When an update changes how data is stored, the launcher first saves a private copy in the `Backups` folder beside the vault key and keeps the newest three. If that copy fails, OpenFlow does not start and changes nothing. `--skip-backup` starts it anyway. An older OpenFlow refuses data that a newer version has used. To go back, restore the copy into a new data directory as shown above.
 
 ## Use the file companion
 

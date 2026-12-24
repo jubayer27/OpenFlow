@@ -129,6 +129,7 @@ export default function ProviderConnections() {
   const [busy, setBusy] = useState(false);
   const [rotating, setRotating] = useState("");
   const [addingModelFor, setAddingModelFor] = useState("");
+  const [deleting, setDeleting] = useState("");
   const [metadata, setMetadata] = useState<Record<string, string[]>>({});
   const [loaded, setLoaded] = useState(false);
   const key = useRef<HTMLInputElement>(null);
@@ -174,7 +175,14 @@ export default function ProviderConnections() {
         }}>{provider.enabled ? "Turn off" : "Turn on"}</button>
         {!provider.local && <button className="button secondary" onClick={() => setRotating(rotating === provider.id ? "" : provider.id)}>Replace key</button>}
         <button className="button secondary" onClick={() => setAddingModelFor(addingModelFor === provider.id ? "" : provider.id)}>Add model</button>
-      </div>{rotating === provider.id && <RotateCredential id={provider.id} onSaved={async () => { await refresh(); setRotating(""); }} />}
+        <button className="button secondary" onClick={() => setDeleting(deleting === provider.id ? "" : provider.id)}>Delete</button>
+      </div>{deleting === provider.id && <div className="spaced" role="group" aria-label={`Delete ${provider.name}`}>
+        <p className="small-copy">Delete {provider.name}{provider.local ? "" : " and its saved key"}? Past costs stay in your records. This cannot be undone.</p>
+        <div className="button-row"><button className="button danger" disabled={busy} onClick={async () => {
+          setBusy(true); setError(""); try { await api(`/v1/providers/${provider.id}/delete`, {}); setDeleting(""); await refresh(); setNotice(`${provider.name} deleted.`); }
+          catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+        }}>Delete {provider.name}</button><button className="button secondary" onClick={() => setDeleting("")}>Keep it</button></div></div>}
+      {rotating === provider.id && <RotateCredential id={provider.id} onSaved={async () => { await refresh(); setRotating(""); }} />}
       {addingModelFor === provider.id && <AddModelInline id={provider.id} kind={provider.base_url?.includes("nvidia") ? "nvidia" : provider.kind || "openrouter"} onSaved={async () => { await refresh(); setAddingModelFor(""); setNotice("Model added to provider."); }} />}</>}
     </section>)}
     <div className="split connection-setup">

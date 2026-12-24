@@ -31,6 +31,14 @@ function StepIcon({ state }: { state: string }) {
   return <Circle size={16} aria-hidden="true" />;
 }
 
+function stopMessage(reason: string) {
+  const messages: Record<string, string> = {
+    model_took_too_long: "Stopped because a model took too long to answer. Choose a smaller or faster model, or split the task.",
+    deadline_or_cancelled: "Stopped because the run was cancelled or reached its time limit.",
+  };
+  return messages[reason] ?? `Stop: ${reason}`;
+}
+
 export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView?:boolean;onBusyChange?:(busy:boolean)=>void}={}) {
   const [models, setModels] = useState<Model[]>([]);
   const [modelsLoaded, setModelsLoaded] = useState(false);
@@ -78,7 +86,10 @@ export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView
         setError("No running Ollama (127.0.0.1:11434) or LM Studio (127.0.0.1:1234) server found locally.");
         return;
       }
-      await api("/v1/providers", { name: active.name, kind: active.kind, base_url: active.base_url, api_key: "local-llm-no-key", models: active.models });
+      const { providers } = await api<{ providers: Array<{ local: boolean; enabled: boolean; base_url: string }> }>("/v1/providers");
+      if (!providers.some(provider => provider.local && provider.enabled && provider.base_url === active.base_url)) {
+        await api("/v1/providers", { name: active.name, kind: active.kind, base_url: active.base_url, models: active.models });
+      }
       await loadWorkflowModels();
     } catch (e) { setError((e as Error).message); }
     finally { setConnectingLocal(false); }
@@ -110,7 +121,9 @@ export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView
     setBusy(true); setError(""); setRun(null); setCopied(false);
     try { const next = await api<Run>("/v1/workflows", { prompt, planner_model: planner,
       worker_models: pool, authorize_live: true, max_cost_usd: "0", max_model_calls: 8,
-      max_total_tokens: 24000, max_latency_ms: 240000 });
+      max_total_tokens: 24000,
+      // Models on this computer can need minutes for each step.
+      max_latency_ms: models.some(m => m.local && (m.id === planner || pool.includes(m.id))) ? 900000 : 240000 });
       setRun(next);
       if(chatView) window.history.replaceState(null,"",`/chat?view=compound&run=${next.request_id}`);
       requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" })); }
@@ -211,7 +224,7 @@ export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView
             <button type="button" className="copy-btn" onClick={() => void copyAnswer()}>{copied ? <><Check size={12} />Copied</> : <><Copy size={12} />Copy result</>}</button></div>
           <pre className="workflow-output">{run.answer}</pre>
         </div>}
-        {run.stop_reason && !run.answer && <p className="notice" role="status">Stop: {run.stop_reason}</p>}
+        {run.stop_reason && !run.answer && <p className="notice" role="status">{stopMessage(run.stop_reason)}</p>}
 
         {run.nodes.length > 0 && <><h3 className="subheading"><Layers size={15} aria-hidden="true" /> Steps</h3>
         <ol className="cw-steps">{run.nodes.map((n, index) => { const state = stepState(run, n);
@@ -227,7 +240,7 @@ export default function CompoundWorkflow({chatView=false,onBusyChange}:{chatView
               {run.outputs[n.key] && <details><summary>Preserved step output</summary><pre className="workflow-output">{run.outputs[n.key].text}</pre><p className="small-copy mono">Artifact {run.outputs[n.key].artifact_id}</p></details>}
             </div>
           </li>; })}</ol></>}
-        {run.stop_reason && run.answer && <p className="small-copy">Stop: {run.stop_reason}</p>}
+        {run.stop_reason && run.answer && <p className="small-copy">{stopMessage(run.stop_reason)}</p>}
         <details className="chat-receipt"><summary>Call receipts and raw status</summary><pre className="json">{JSON.stringify(run, null, 2)}</pre></details>
       </section>}
     </div>

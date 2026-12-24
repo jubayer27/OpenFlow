@@ -151,6 +151,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--workspace-dir", type=Path, help="Local folder available to the file companion"
     )
+    parser.add_argument(
+        "--skip-backup",
+        action="store_true",
+        help="Start even if data from an older version cannot be backed up first",
+    )
     parser.add_argument("--port", type=int, default=3000, help="Dashboard loopback port")
     parser.add_argument("--api-port", type=int, default=8000, help="API loopback port")
     args = parser.parse_args(argv)
@@ -208,6 +213,18 @@ def main(argv: list[str] | None = None) -> int:
         dashboard_dir = ROOT / "apps/dashboard"
         if args.install or args.build or not (dashboard_dir / ".next/BUILD_ID").is_file():
             subprocess.run([npm, "run", "build:dashboard"], cwd=ROOT, env=env, check=True)
+
+        database = ROOT / env["COMPUTEFLOW_DATABASE_URL"].removeprefix("sqlite:///")
+        vault = ROOT / env["COMPUTEFLOW_VAULT_PATH"]
+        backup = [python, "-m", "computeflow.backup", "before-update", "--services-stopped"]
+        saved = subprocess.run(
+            [*backup, "--database", database, "--vault", vault], cwd=ROOT, env=env, check=False
+        )
+        if saved.returncode and not args.skip_backup:
+            raise ValueError(
+                "Your data could not be backed up before the update, so nothing was changed. "
+                "Free some disk space or check the data folder, or add --skip-backup."
+            )
 
         api_process = subprocess.Popen(
             [

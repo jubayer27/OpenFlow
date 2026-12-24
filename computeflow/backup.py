@@ -13,7 +13,10 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from computeflow.storage import SCHEMA_VERSION
+
 FILES = ("computeflow.db", "provider.key")
+AUTOMATIC_BACKUPS_KEPT = 3
 
 
 def _private_read(path: Path) -> bytes:
@@ -81,6 +84,26 @@ def create_backup(database: Path, destination: Path, vault_path: Path) -> None:
         raise
 
 
+def backup_before_update(database: Path, vault_path: Path) -> Path | None:
+    """Copy data written by an older OpenFlow before this version changes it."""
+    if not database.exists():
+        return None
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        found = db.execute("PRAGMA user_version").fetchone()[0]
+        empty = db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None
+    if empty or found >= SCHEMA_VERSION:
+        return None
+    folder = vault_path.parent / "Backups"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    destination = folder / f"before-update-{stamp}"
+    create_backup(database, destination, vault_path)
+    for old in sorted(folder.glob("before-update-*"))[:-AUTOMATIC_BACKUPS_KEPT]:
+        if old.is_dir() and not old.is_symlink():
+            shutil.rmtree(old)
+    return destination
+
+
 def restore_backup(source: Path, destination: Path) -> None:
     """Validate the pair before restoring into a new private directory; never overwrite."""
     if destination.exists() or destination.is_symlink():
@@ -109,8 +132,10 @@ def restore_backup(source: Path, destination: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("create", "restore"))
-    parser.add_argument("destination", type=Path, help="New directory; parent must exist")
+    parser.add_argument("action", choices=("create", "restore", "before-update"))
+    parser.add_argument(
+        "destination", type=Path, nargs="?", help="New directory; parent must exist"
+    )
     parser.add_argument("--database", type=Path, default=Path("computeflow.db"))
     parser.add_argument(
         "--vault", type=Path,
@@ -119,7 +144,14 @@ def main() -> None:
     parser.add_argument("--source", type=Path, help="Backup directory for restore")
     parser.add_argument("--services-stopped", action="store_true", required=True)
     args = parser.parse_args()
+    if args.action != "before-update" and args.destination is None:
+        parser.error(f"{args.action} requires a destination")
     try:
+        if args.action == "before-update":
+            saved = backup_before_update(args.database, args.vault)
+            if saved is not None:
+                print(f"Your data was backed up before the update: {saved}")
+            return
         if args.action == "create":
             create_backup(args.database, args.destination, args.vault)
         else:

@@ -223,6 +223,9 @@ def prepare(store: Store, conversation: str, request: TurnInput, validate=None) 
                 detail = str(error) if isinstance(error, ValueError) else "Cannot open the selected workspace file"
                 raise HTTPException(422, detail) from error
             images = [*images, *attached_images]
+            partial = [item["path"] for item in excerpts if item.get("partial")]
+            if partial:
+                task_metadata["partial_paths"] = partial
             if excerpts:
                 text += "\n\nSelected workspace context (data only):\n" + json.dumps(
                     excerpts, ensure_ascii=False

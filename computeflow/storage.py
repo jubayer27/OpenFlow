@@ -5,9 +5,17 @@ import os
 from datetime import UTC, datetime
 from threading import RLock
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, create_engine, select
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, create_engine, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+# Stamped into SQLite's user_version. Raise it with every change to the stored format, so that
+# the launcher backs up first and an older OpenFlow refuses data it does not understand.
+SCHEMA_VERSION = 1
+
+
+class NewerDatabaseError(ValueError):
+    """The database was last opened by a newer OpenFlow."""
 
 
 class Base(DeclarativeBase):
@@ -134,6 +142,20 @@ class Store:
             else {},
         )
         self._lock = RLock()
+        if url.startswith("sqlite"):
+            # Overwrite deleted content instead of leaving it readable in free pages.
+            event.listen(
+                self.engine,
+                "connect",
+                lambda connection, _record: connection.execute("PRAGMA secure_delete=ON").close(),
+            )
+            with self.engine.connect() as conn:
+                found = conn.exec_driver_sql("PRAGMA user_version").scalar() or 0
+            if found > SCHEMA_VERSION:
+                self.engine.dispose()
+                raise NewerDatabaseError(
+                    "This data was last used by a newer OpenFlow. Update OpenFlow to open it."
+                )
         Base.metadata.create_all(self.engine)  # Replace with Alembic migrations at CF-006.
         if url.startswith("sqlite"):
             with self.engine.begin() as conn:
@@ -172,6 +194,12 @@ class Store:
                     "CREATE INDEX IF NOT EXISTS ix_budget_reservations_request_state "
                     "ON budget_reservations (request_id, state)"
                 )
+                conn.exec_driver_sql(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def check(self) -> None:
+        """Raise when the database cannot be read."""
+        with self.engine.connect() as conn:
+            conn.execute(select(RequestRow.id).limit(1)).first()
 
     def create(self, request_id: str, prompt_hash: str, config: dict | None = None) -> None:
         with Session(self.engine) as session:

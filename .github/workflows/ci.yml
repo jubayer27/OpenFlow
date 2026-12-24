@@ -12,6 +12,24 @@ jobs:
       - run: uv sync --locked --all-groups
       - run: uv run python -m ruff check .
       - run: uv run python -m pytest -q
+  install:
+    # The documented first start, on both supported systems, with a fresh home directory.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.15"
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: python3 scripts/check_first_start.py
   dashboard:
     runs-on: ubuntu-latest
     steps:

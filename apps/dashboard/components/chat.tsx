@@ -31,6 +31,7 @@ function providerMessage(code: string) {
     provider_timeout_usage_unknown: "The provider timed out and usage is unknown. The reservation is retained; inspect the request before retrying.",
     provider_configuration_unavailable: "The saved provider or credential is unavailable. Check Connections and the local server's credential vault.",
     provider_model_substitution_unverified: "The provider returned a different model identity. The response was stopped rather than accepting an unverified substitution.",
+    provider_prompt_too_long: "This message and its history are longer than the local model can read. Shorten the history or choose a model with a larger context.",
     provider_prompt_truncated: "The local runtime truncated the prompt below its expected token length, so OpenFlow stopped rather than returning a partial-context answer. Shorten history or choose a larger-context model.",
   };
   return messages[code] || `Provider request failed (${code}). Inspect the saved request for details.`;
@@ -115,6 +116,8 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
   const [streamingText, setStreamingText] = useState("");
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // Until the first model list arrives, a message would go to the demo instead of the user's model.
+  const [modelsReady, setModelsReady] = useState(false);
   const [connectingLocal, setConnectingLocal] = useState(false);
   const [copiedId, setCopiedId] = useState("");
   const [error, setError] = useState("");
@@ -130,6 +133,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
     if (providerScope === "local") return model.local;
     return model.input_micro_usd_per_1k === 0 && model.output_micro_usd_per_1k === 0;
   });
+  const modelName = (id?: string) => modelsList.find(m => m.id === id)?.provider_model_id || id || "Auto";
   const needsPaidCap = mode === "live" && providerScope === "cloud_and_local";
   const selectedModelObj = selectedModel === "computeflow/auto"
     ? undefined
@@ -170,7 +174,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
         setMode("live");
         setTokens(prev => (prev < 2048 ? 2048 : prev));
       }
-    } catch { /* optional */ }
+    } catch { /* optional */ } finally { setModelsReady(true); }
   }
   async function connectLocalQuick() {
     setConnectingLocal(true); setError("");
@@ -236,7 +240,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
   }, [conversation?.id, busy, Boolean(pending)]);
 
   async function send(retry?: Turn) {
-    if (busy) return;
+    if (busy || !modelsReady) return;
     if (!retry && needsPaidCap && (!Number.isFinite(Number(cap)) || Number(cap) <= 0)) {
       setError("Set a positive USD cap to use cloud and local models together.");
       return;
@@ -378,7 +382,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
             {t.result && !t.result.synthetic && t.result.status === "completed" && (() => {
               const verSig = t.result.evaluations?.[t.result.evaluations.length - 1]?.signal;
               return <div className="chips">
-                <span className="badge">{t.result.final_plan?.model_id || t.result.initial_plan?.model_id || "Auto"}</span>
+                <span className="badge">{modelName(t.result.final_plan?.model_id || t.result.initial_plan?.model_id)}</span>
                 <span className="badge">{t.result.budget.model_calls} call(s)</span>
                 {verSig && <span className="badge">{verSig}</span>}
                 <span className="badge">{turnCost(t.result)}</span>
@@ -432,7 +436,7 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
         </select></label>
         <label><span className="sr-only">Target model</span><select aria-label="Target model" value={selectedModel} disabled={busy || !!pending} onChange={e => setSelectedModel(e.target.value)}><option value="computeflow/auto">Auto</option>{eligibleModels.map(m => <option key={m.id} value={m.id}>{m.provider_model_id || m.id}</option>)}</select></label>
         {needsPaidCap && <label className="chat-cap">Limit, USD<input aria-label="USD cap per turn" type="number" min="0.000001" step="0.000001" required value={cap} disabled={busy || !!pending} onChange={e => setCap(e.target.value)} /></label>}
-        <button className="button primary" aria-label="Send message" disabled={busy || !!pending || !content.trim()} type="submit"><ArrowUp size={16} />{busy ? "Sending…" : "Send"}</button>
+        <button className="button primary" aria-label="Send message" disabled={busy || !modelsReady || !!pending || !content.trim()} type="submit"><ArrowUp size={16} />{busy ? "Sending…" : "Send"}</button>
       </div>
       {localContextWarning && <p className="notice" role="status">{localContextWarning}</p>}
       {mode === "mock" ? <p className="chat-mode-note">Demo mode saves messages without calling a language model.{" "}

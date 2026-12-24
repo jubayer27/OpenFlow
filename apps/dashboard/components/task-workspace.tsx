@@ -17,6 +17,7 @@ type Turn = {
   task?: {
     phase: "planning" | "work";
     paths: string[];
+    partial_paths?: string[];
     edit?: { path: string; paths?: string[] };
     applied_at?: string;
     applied_path?: string;
@@ -307,6 +308,7 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
           <p className="task-step">{turn.task?.phase === "planning" ? "Cloud plan" :
             turn.task?.plan_turn_id ? "Local implementation" : "Task result"}</p>
           {turn.task?.paths?.length ? <p className="small-copy">{turn.task.paths.join(" · ")}</p> : null}
+          {turn.task?.partial_paths?.length ? <p className="small-copy">Too long to read in full, so only part was used: {turn.task.partial_paths.join(" · ")}</p> : null}
           {!turn.result ? <p>{turn.status === "failed" ? "Run interrupted. Usage is unresolved." : "Waiting for the saved result."}</p> : turn.result.synthetic ? (
             turn.result.status === "completed" ? <>
               <p className="task-step">Demo completed without a live model call.</p>

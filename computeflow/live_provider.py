@@ -27,6 +27,7 @@ from computeflow.connections import (
     LOCAL_KINDS,
     LOCAL_PRESETS,
     PRESETS,
+    is_embedding_model,
     is_ollama_cloud_model,
     load_connection,
     validate_endpoint,
@@ -1290,6 +1291,11 @@ def _prompt_chars(prompt: str, messages: list[ChatMessage] | None) -> int:
     return sum(len(message_text(m)) for m in messages)
 
 
+def _prompt_bytes(prompt: str, messages: list[ChatMessage] | None) -> int:
+    texts = [prompt] if messages is None else [message_text(m) for m in messages]
+    return sum(len(text.encode("utf-8", "replace")) for text in texts)
+
+
 def ollama_num_ctx(prompt_chars: int, allowance: int, context_limit: int) -> int:
     """Smallest bucket that fits a conservative prompt estimate plus the output allowance."""
     need = math.ceil(prompt_chars / 3.0) + max(0, int(allowance)) + 256
@@ -1357,7 +1363,8 @@ async def _generate_ollama_native(
         return ProviderObservation(None, None, "error", "unsupported_thinking_configuration")
     prompt_chars = _prompt_chars(prompt, messages)
     options: dict[str, Any] = {
-        "num_ctx": ollama_num_ctx(prompt_chars, allowance, model.context_limit),
+        # Bytes, not characters: scripts such as Chinese need about one token per character.
+        "num_ctx": ollama_num_ctx(_prompt_bytes(prompt, messages), allowance, model.context_limit),
         "num_predict": int(allowance),
     }
     if settings.temperature is not None:
@@ -1375,6 +1382,8 @@ async def _generate_ollama_native(
         "model": model.provider_model_id,
         "messages": _serialize_openai_messages(prompt, messages),
         "stream": bool(stream),
+        # Refuse a prompt that does not fit instead of silently dropping its start.
+        "truncate": False,
         "keep_alive": OLLAMA_DEFAULT_KEEP_ALIVE,
         "options": options,
     }
@@ -1401,6 +1410,10 @@ async def _generate_ollama_native(
             _acquire_client() as client,
             client.stream("POST", url, json=payload) as response,
         ):
+            if response.status_code == 400:
+                detail = (await response.aread())[:2000].lower()
+                if b"context" in detail and b"exceed" in detail:
+                    return ProviderObservation(None, None, "error", "provider_prompt_too_long")
             if response.status_code != 200:
                 return ProviderObservation(None, None, "error", _http_error_code(response.status_code))
             if stream:
@@ -1715,6 +1728,8 @@ def _infer_local_tier(model_id: str) -> str:
             r"(?<![a-z0-9.])(?:(\d+)x|e)?(\d+(?:\.\d+)?)b(?![a-z0-9])", lower
         )
     ]
+    # Very small models are named in millions, for example 360m.
+    sizes += [int(size) / 1000 for size in re.findall(r"(?<![a-z0-9.])(\d{2,3})m(?![a-z0-9])", lower)]
     if sizes:
         return "small" if max(sizes) <= 4 else "large" if max(sizes) >= 20 else "medium"
     if any(tok in lower for tok in ("mini", "nano")):
@@ -1729,9 +1744,65 @@ def _local_alias(model_id: str) -> str:
     return cleaned[:50]
 
 
+DISCOVERED_CONTEXT_CAP = 32_768
+
+
+def _discovered_model(kind: str, item: Any, source_url: str) -> dict | None:
+    """One usable model from an Ollama ``/api/tags`` or OpenAI-style ``/models`` entry."""
+    if not isinstance(item, dict):
+        return None
+    mid = item.get("name") if "name" in item else item.get("id")
+    if not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z0-9_./:@-]{1,160}", mid):
+        return None
+    if kind == "ollama" and is_ollama_cloud_model(mid):
+        return None
+    capabilities = item.get("capabilities")
+    if not isinstance(capabilities, list):
+        capabilities = None
+    details = item.get("details")
+    reported = details.get("context_length") if isinstance(details, dict) else None
+    known = isinstance(reported, int) and not isinstance(reported, bool) and reported > 0
+    # Never claim more context than the model has: a longer prompt would lose its start.
+    context = min(reported, DISCOVERED_CONTEXT_CAP) if known else DISCOVERED_CONTEXT_CAP
+    return {
+        "answers": "completion" in capabilities if capabilities else not is_embedding_model(mid),
+        "model": {
+            "alias": _local_alias(mid),
+            "provider_model_id": mid,
+            "tier": _infer_local_tier(mid),
+            "context_limit": context,
+            "output_limit": max(1, min(4096, context // 2)),
+            "input_micro_usd_per_1k": 0,
+            "output_micro_usd_per_1k": 0,
+            "price_source": source_url,
+            "price_checked_on": datetime.now(UTC).date().isoformat(),
+            "token_parameter": "max_tokens",
+            "input_token_overhead": 128,
+            "supports_tools": "tools" in (capabilities or ()),
+            "supports_vision": "vision" in (capabilities or ()),
+        },
+    }
+
+
+async def _local_model_list(client: httpx.AsyncClient, kind: str, base_url: str) -> list | None:
+    """Raw model entries, or None when the runtime does not answer."""
+    if kind == "ollama":
+        # Ollama's own list also reports what a model can do and its real context length.
+        try:
+            response = await client.get(base_url.removesuffix("/v1") + "/api/tags")
+            payload = response.json() if response.status_code == 200 else None
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("models"), list):
+            return payload["models"]
+    response = await client.get(f"{base_url}/models")
+    payload = response.json() if response.status_code == 200 else None
+    items = payload.get("data") if isinstance(payload, dict) else None
+    return items if isinstance(items, list) else None
+
+
 async def discover_local_llms() -> dict:
-    """Probe local Ollama and LM Studio endpoints on localhost/127.0.0.1 for running models."""
-    today = datetime.now(UTC).date().isoformat()
+    """List the models that Ollama and LM Studio offer on this computer. Sends no prompt."""
     probes = (
         ("ollama", "Local Ollama", LOCAL_PRESETS["ollama"], "https://ollama.com/library"),
         ("lmstudio", "Local LM Studio", LOCAL_PRESETS["lmstudio"], "https://lmstudio.ai"),
@@ -1739,50 +1810,35 @@ async def discover_local_llms() -> dict:
     runtimes = []
     async with httpx.AsyncClient(timeout=1.2, follow_redirects=False, trust_env=False) as client:
         for kind, display_name, base_url, source_url in probes:
-            status = "offline"
-            models: list[dict] = []
             try:
-                resp = await client.get(f"{base_url}/models")
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    raw_items = payload.get("data") if isinstance(payload, dict) else None
-                    if isinstance(raw_items, list):
-                        status = "running"
-                        seen_aliases: set[str] = set()
-                        for item in raw_items[:30]:
-                            mid = item.get("id") if isinstance(item, dict) else None
-                            if not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z0-9_./:@-]+", mid):
-                                continue
-                            if kind == "ollama" and is_ollama_cloud_model(mid):
-                                continue
-                            alias = _local_alias(mid)
-                            while alias in seen_aliases:
-                                alias = f"{alias[:46]}-{len(seen_aliases)}"
-                            seen_aliases.add(alias)
-                            models.append(
-                                {
-                                    "alias": alias,
-                                    "provider_model_id": mid,
-                                    "tier": _infer_local_tier(mid),
-                                    "context_limit": 32768,
-                                    "output_limit": 4096,
-                                    "input_micro_usd_per_1k": 0,
-                                    "output_micro_usd_per_1k": 0,
-                                    "price_source": source_url,
-                                    "price_checked_on": today,
-                                    "token_parameter": "max_tokens",
-                                    "input_token_overhead": 128,
-                                }
-                            )
+                items = await _local_model_list(client, kind, base_url)
             except (httpx.HTTPError, ValueError, TypeError):
-                status = "offline"
+                items = None
+            models: list[dict] = []
+            skipped: list[str] = []
+            aliases: set[str] = set()
+            for item in items or []:
+                found = _discovered_model(kind, item, source_url)
+                if found is None:
+                    continue
+                model = found["model"]
+                if not found["answers"]:
+                    skipped.append(model["provider_model_id"])
+                    continue
+                if len(models) == 30:
+                    break
+                while model["alias"] in aliases:
+                    model["alias"] = f"{model['alias'][:46]}-{len(aliases)}"
+                aliases.add(model["alias"])
+                models.append(model)
             runtimes.append(
                 {
                     "kind": kind,
                     "name": display_name,
                     "base_url": base_url,
-                    "status": status,
+                    "status": "offline" if items is None else "running",
                     "models": models,
+                    "skipped_models": skipped,
                 }
             )
     return {"runtimes": runtimes, "checked_at": datetime.now(UTC).isoformat()}

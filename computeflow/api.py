@@ -17,9 +17,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from computeflow import conversations
+from computeflow import __version__, conversations, saved_data
 from computeflow.allowance import Allowance
 from computeflow.calibrated_tier_router import (
     CalibratedTierRouterV2,
@@ -30,6 +31,7 @@ from computeflow.connections import (
     ConnectionCreate,
     ConnectionUpdate,
     create_connection,
+    delete_connection,
     list_connections,
     update_connection,
 )
@@ -149,7 +151,7 @@ def require_auth(request: Request, authorization: str | None = Header(default=No
 
 
 app = FastAPI(
-    title="ComputeFlow", version="0.2.0", lifespan=lifespan, dependencies=[Depends(require_auth)]
+    title="ComputeFlow", version=__version__, lifespan=lifespan, dependencies=[Depends(require_auth)]
 )
 app.add_middleware(
     TrustedHostMiddleware,
@@ -228,8 +230,11 @@ def health_alias() -> dict:
 
 @app.get("/health/ready")
 def ready() -> dict:
-    get_store()
-    return {"status": "ready", "provider": "mock", "version": "0.2.0", "synthetic": True}
+    try:
+        get_store().check()
+    except (SQLAlchemyError, ValueError) as error:
+        raise HTTPException(503, "The local database is not available") from error
+    return {"status": "ready", "version": __version__, "database": "ok"}
 
 
 @app.get("/v1/models")
@@ -320,6 +325,14 @@ def edit_provider(provider_id: str, update: ConnectionUpdate) -> dict:
         raise HTTPException(
             status_code=503, detail="Provider credential vault is unavailable"
         ) from error
+
+
+@app.post("/v1/providers/{provider_id}/delete")
+def remove_provider(provider_id: str) -> dict:
+    try:
+        return delete_connection(get_store(), provider_id)
+    except ValueError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @app.post("/v1/providers/{provider_id}/check")
@@ -1036,7 +1049,11 @@ def overview() -> dict:
         cost = result.get("cost_micro_usd")
         basis = result.get("cost_basis")
         if cost is None or budget.get("usage_status") != "known" or basis not in {
-            "provider_reported", "user_price_estimate",
+            "provider_reported",
+            "user_price_estimate",
+            # Workflow and agent runs: known usage at the configured (free) prices.
+            "owner_attested_free_quota_invoice_not_verified",
+            "local_zero_or_user_unverified",
         }:
             live_usage["unresolved"] += 1
             continue
@@ -1265,6 +1282,19 @@ def delete_conversation(conversation_id: str) -> dict:
     return conversations.delete(get_store(), conversation_id)
 
 
+class DeleteSavedData(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal["delete all saved content"]
+
+
+@app.post("/v1/saved-data/delete")
+def delete_saved_data(_request: DeleteSavedData) -> dict:
+    try:
+        return saved_data.delete_all(get_store(), get_workflows())
+    except saved_data.WorkInProgress as error:
+        raise HTTPException(409, str(error)) from error
+
+
 class TaskRunInput(TaskFiles):
     turn_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,72}$")
     revision: int = Field(ge=0)
@@ -1439,7 +1469,8 @@ async def run_saved_task(task_id: str, request: TaskRunInput) -> dict:
 @app.get("/v1/workflows/models")
 def workflow_models():
     models, attestation = free_pool(get_store())
-    return {"models": [m.model_dump() for m in models], "free_quota_attested": bool(attestation),
+    local = {provider["id"] for provider in list_connections(get_store()) if provider["local"]}
+    return {"models": [{**m.model_dump(), "local": m.provider in local} for m in models], "free_quota_attested": bool(attestation),
             "max_paid_usd": "0", "routing": "planner-tier heuristic, not trained routing",
             "invoice_verified": False}
 

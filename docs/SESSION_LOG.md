@@ -338,3 +338,11 @@
 - Proxy: `temperature`, `top_p`, `stop`, `response_format` and a named `tool_choice` are applied; settings a provider cannot take return 400 before any reservation; other fields are listed in `openflow.ignored_parameters`.
 - Verification: 604 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 40 managed browser tests, Ruff, typecheck and the production build passed on Linux. The new tests were also run against the unfixed code, where those for errors 1 to 10 and 12 failed; error 11 was wording only.
 - Exact next task: owner review of the branch, then one real local Ollama chat and one Compound workflow on macOS before merging.
+
+## 2026-12-24 — CF-177 local production readiness
+
+- Owner asked to make the system production ready and gave full control. Work continues on `claude/fix-system-errors`, version 0.3.0. No paid or hosted call.
+- Tried with a real Ollama 0.40.25 on Linux (4 CPU cores, no GPU) with qwen3:1.7b, smollm2:360m and nomic-embed-text, through the browser. The trial found faults that mocked tests had missed: a first message sent before the model list loaded went to the demo; Compound workflow stopped after 75 seconds on one local step (halted at 231 s; the same prompt completed in 72 s after the fix); a 24 KB file was silently cut to 1,800 characters; smollm2:360m was rated as a medium model; free workflow and agent runs were counted as unknown cost.
+- Behaviour that studies could also use: `_generate_ollama_native` now sends `truncate: false` and sizes the window by UTF-8 bytes (unchanged for ASCII prompts that fit); a second call keeps the tool and image requirement; `HostedWorkflow` turns off hidden thinking and allows 300 seconds for a call on Ollama. Hosted calls keep 75 seconds. No saved study record was edited or re-run.
+- Verification: 644 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 45 managed browser tests, Ruff, typecheck, the production build, `scripts/check_first_start.py` on a fresh clone, `npm audit` and `pip-audit` passed on Linux. The macOS result comes from the CI job on the pull request.
+- Exact next task: owner chooses a license, reviews the pull request, and tries the branch on macOS with their own models.

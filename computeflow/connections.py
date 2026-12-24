@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import RLock
@@ -30,6 +31,8 @@ LOCAL_PRESETS = {
 }
 LOCAL_KINDS = frozenset({"ollama", "lmstudio", "local_openai"})
 _RESERVED_LOCAL_PORTS = frozenset({3000, 3001, 8000})
+# A deleted connection keeps its names and prices so earlier charges stay explained.
+DELETED = "deleted"
 _vault_lock = RLock()
 
 
@@ -116,6 +119,18 @@ def is_ollama_cloud_model(model_id: str) -> bool:
     """Recognize Ollama's cloud tags under a loopback Ollama connection."""
     tag = model_id.lower().rsplit(":", 1)[-1]
     return tag == "cloud" or tag.endswith("-cloud")
+
+
+_EMBEDDING_NAME = re.compile(
+    r"embed|(?:^|[/_-])(?:bge|gte|e5|mxbai|paraphrase|all-minilm|all-mpnet)(?:[-_:.]|$)"
+    r"|(?:^|[/_-])re-?rank",
+    re.IGNORECASE,
+)
+
+
+def is_embedding_model(model_id: str) -> bool:
+    """Embedding and reranking models return vectors or scores, so they cannot answer a message."""
+    return bool(_EMBEDDING_NAME.search(model_id))
 
 
 def validate_models(kind: str, base_url: str, models: list[ConnectionModel]) -> None:
@@ -246,9 +261,13 @@ def stale_price_aliases(models: list[dict], today: date | None = None) -> list[s
     return stale
 
 
-def list_connections(store: Store) -> list[dict]:
+def list_connections(store: Store, *, include_deleted: bool = False) -> list[dict]:
     with Session(store.engine) as session:
-        return [public_connection(row) for row in session.scalars(select(ProviderConnectionRow))]
+        return [
+            public_connection(row)
+            for row in session.scalars(select(ProviderConnectionRow))
+            if include_deleted or row.health != DELETED
+        ]
 
 
 def create_connection(store: Store, config: ConnectionCreate) -> dict:
@@ -270,7 +289,7 @@ def create_connection(store: Store, config: ConnectionCreate) -> dict:
 def update_connection(store: Store, connection_id: str, update: ConnectionUpdate) -> dict:
     with Session(store.engine) as session:
         row = session.get(ProviderConnectionRow, connection_id)
-        if row is None:
+        if row is None or row.health == DELETED:
             raise ValueError("Provider connection not found")
         config = json.loads(row.config_json)
         if update.models is not None:
@@ -305,6 +324,20 @@ def update_connection(store: Store, connection_id: str, update: ConnectionUpdate
         return public_connection(row)
 
 
+def delete_connection(store: Store, connection_id: str) -> dict:
+    """Remove a connection and its stored key for good; keep the prices behind past charges."""
+    with Session(store.engine) as session:
+        row = session.get(ProviderConnectionRow, connection_id)
+        if row is None or row.health == DELETED:
+            raise ValueError("Provider connection not found")
+        row.enabled = 0
+        row.health = DELETED
+        # Still decryptable, because backups check that every row matches its vault.
+        row.encrypted_key = vault().encrypt(DELETED.encode()).decode()
+        session.commit()
+    return {"deleted": True, "accounting_retained": True}
+
+
 def load_connection(store: Store, connection_id: str) -> tuple[dict, str]:
     with Session(store.engine) as session:
         row = session.get(ProviderConnectionRow, connection_id)
@@ -321,7 +354,9 @@ def load_connection(store: Store, connection_id: str) -> tuple[dict, str]:
         return config, key
 
 
-def configured_models(store: Store) -> tuple[ModelDescriptor, ...]:
+def configured_models(
+    store: Store, *, include_deleted: bool = False
+) -> tuple[ModelDescriptor, ...]:
     return tuple(
         ModelDescriptor(
             id=f"{connection['id']}:{model['alias']}",
@@ -335,7 +370,9 @@ def configured_models(store: Store) -> tuple[ModelDescriptor, ...]:
             cached_input_micro_usd_per_1k=model.get("cached_input_micro_usd_per_1k"),
             cache_write_micro_usd_per_1k=model.get("cache_write_micro_usd_per_1k"),
             price_snapshot_id=f"user:{model['price_checked_on']}:{model['price_source']}",
-            enabled=connection["enabled"] and not (
+            enabled=connection["enabled"]
+            and not is_embedding_model(model["provider_model_id"])
+            and not (
                 connection["kind"] == "ollama"
                 and is_ollama_cloud_model(model["provider_model_id"])
             ),
@@ -345,6 +382,6 @@ def configured_models(store: Store) -> tuple[ModelDescriptor, ...]:
             supports_tools=bool(model.get("supports_tools", False)),
             supports_vision=bool(model.get("supports_vision", False)),
         )
-        for connection in list_connections(store)
+        for connection in list_connections(store, include_deleted=include_deleted)
         for model in connection["model_config"]
     )

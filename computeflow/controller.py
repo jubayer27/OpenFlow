@@ -915,6 +915,10 @@ async def execute(
                 revision=len(plans) + 1,
                 routing_priority=request.routing_priority,
                 latency_estimates_ms=latency_estimates_ms,
+                requires_tools=requires_tools,
+                requires_vision=requires_vision,
+                image_count=image_count,
+                tools=request.tools,
             )
             if next_plan:
                 next_plan.reason = trigger

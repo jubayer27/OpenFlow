@@ -53,6 +53,7 @@ from sqlalchemy.orm import Session
 
 from computeflow import live_provider
 from computeflow.adaptive_policy import AdaptiveConformalPolicy, RollingQuantilePolicy
+from computeflow.connections import configured_models
 from computeflow.contracts import (
     ChatMessage,
     ComputeBudget,
@@ -275,6 +276,16 @@ class WorkflowProxy:
             if m.id == requested_model or m.provider_model_id == requested_model:
                 return m
         raise ValueError(f"Unknown or disabled model for workflow proxy: {requested_model!r}")
+
+    def _priced_model(self, model_id: str) -> ModelDescriptor:
+        """Price record for an earlier call, also when its provider is now off or deleted."""
+        try:
+            return self._resolve_model(model_id)
+        except ValueError:
+            for model in configured_models(self.store, include_deleted=True):
+                if model.id == model_id:
+                    return model
+            raise
 
     def _evaluate_policy(
         self,
@@ -1245,7 +1256,7 @@ class WorkflowProxy:
         if usage is None:
             raise ValueError("Provide trusted usage or settle_at_reservation")
         # Price the late usage with the model that was actually reserved, not the pool's first model.
-        model = self._resolve_model(model_id or plan.model_id)
+        model = self._priced_model(model_id or plan.model_id)
         result = ledger.reconcile_uncertain(action_id, usage, model)
         self._hold_since.pop(action_id, None)
         self.store.event(

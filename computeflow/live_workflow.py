@@ -47,6 +47,9 @@ ATTESTATION = ROOT / "docs/models/FREE_DEMO_ATTESTATION_2026-11-15.json"
 TIERS = {"small": 0, "medium": 1, "large": 2}
 
 
+LOCAL_CALL_TIMEOUT_SECONDS = 300
+
+
 class WorkflowRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=8000)
@@ -56,7 +59,7 @@ class WorkflowRequest(BaseModel):
     max_cost_usd: Decimal = Field(default=Decimal(0), ge=0, le=0)
     max_model_calls: int = Field(default=8, ge=2, le=8)
     max_total_tokens: int = Field(default=24000, ge=2048, le=50000)
-    max_latency_ms: int = Field(default=240000, ge=1000, le=300000)
+    max_latency_ms: int = Field(default=240000, ge=1000, le=1_200_000)
     function_sample_bundle: FunctionName | None = None
     function_sample_metadata: ServiceMetadata | None = None
 
@@ -227,6 +230,9 @@ class HostedWorkflow:
             )
             for i, m in self.originals.items()
         }
+        connections = list_connections(store)
+        self.local_providers = {c["id"] for c in connections if c["local"]}
+        self.ollama_providers = {c["id"] for c in connections if c["kind"] == "ollama"}
         self.transport = transport or self._generate
         base.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock_path = base / "hosted-workflow.lock"
@@ -299,19 +305,24 @@ class HostedWorkflow:
         )
         self.persist()
 
-    @staticmethod
-    def generation_settings(model):
+    def call_timeout(self, model) -> int:
+        """A model on this computer can need minutes for a step that a hosted one does in seconds."""
+        return LOCAL_CALL_TIMEOUT_SECONDS if model.provider in self.local_providers else 75
+
+    def generation_settings(self, model):
         # The hosted demo asks for explicit numbered outputs; disable the optional
         # hidden thinking mode on supported Nemotron3 endpoints to avoid starving
         # the final answer. Other providers keep their own supported defaults.
         return GenerationSettings(
-            http_timeout_seconds=75, stop_on_provider_error=True,
+            http_timeout_seconds=self.call_timeout(model), stop_on_provider_error=True,
             enable_thinking=False if (model.provider_model_id or "").startswith("nvidia/nemotron-3") else None,
         )
 
     async def _generate(self, model, text, cap):
         with provider_settings(self.generation_settings(model)):
-            return await generate(self.store, model, text, cap)
+            # The same reason as above: hidden thinking can use up a small model's whole step.
+            effort = "none" if model.provider in self.ollama_providers else None
+            return await generate(self.store, model, text, cap, ollama_reasoning_effort=effort)
 
     def persist(self):
         self.snapshot["budget"] = asdict(self.ledger.snapshot())
@@ -384,12 +395,14 @@ class HostedWorkflow:
         try:
             obs = await asyncio.wait_for(
                 self.transport(model, text, cap),
-                timeout=min(75, max(0.01, self.deadline - time.monotonic())),
+                timeout=min(self.call_timeout(model), max(0.01, self.deadline - time.monotonic())),
             )
-        except BaseException:
+        except BaseException as exc:
             self.ledger.settle(action, None, model)
             record["state"] = "usage_unknown"
             self.persist()
+            if type(exc) is TimeoutError:
+                raise ValueError("model_took_too_long") from exc
             raise
         self.ledger.settle(action, obs.usage, model)
         output_id = self.memory.put(

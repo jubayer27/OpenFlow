@@ -1,6 +1,6 @@
 [project]
 name = "computeflow"
-version = "0.1.0"
+version = "0.3.0"
 description = "Budget-aware, traceable LLM inference orchestration research system"
 requires-python = ">=3.12"
 dependencies = [

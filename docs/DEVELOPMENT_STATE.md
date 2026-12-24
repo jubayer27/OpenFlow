@@ -1,6 +1,7 @@
 # Development state
 
-- Updated: 2026-12-23 (CF-176 only; the other entries keep their own dates).
+- Updated: 2026-12-24 (CF-176 and CF-177 only; the other entries keep their own dates).
+- CF-177: version 0.3.0 is ready for local, single-user use, subject to the open items in `RELEASE_READINESS.md` (license, a try on the owner's Mac). The data format is now stamped as version 1 in SQLite's `user_version`; raise `SCHEMA_VERSION` in `computeflow/storage.py` with every format change.
 - CF-176: the 12 errors found by the system audit of `main` at 1aff286 are fixed on `claude/fix-system-errors`, with offline tests only. 604 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 40 managed browser tests, Ruff, typecheck and the production build passed on Linux. No hosted or paid call, and no check on a real Ollama or macOS. Unknown usage is still never recorded as zero: a call rejected with 401 or 429 stays held until the owner settles it.
 - Current verification: fresh private-GitHub clone at 1a29d50 passed 255 offline backend tests, locked installs, dashboard typecheck/build and all 12 managed production browser tests on macOS. The Next 16.4.5 security-update workspace also passed typecheck/build and 12 browser tests; npm audit reports zero known vulnerabilities. One existing Starlette/httpx warning. No hosted-provider inference.
 - Current owner scope: configured NVIDIA hosted models only, zero paid USD. The owner confirmed available free quota and no paid charges on 2026-10-15; see `docs/models/NVIDIA_ACCOUNT_ATTESTATION_2026-10-15.json`. Paid OpenAI/Groq are excluded from this study.

@@ -9,7 +9,7 @@ test("a first visit opens setup and reaches a first message", async ({ page }) =
   let saved: unknown[] = [];
   let limit: Record<string, unknown> = { configured: false, month: null, day: null, uncertain_turns: [] };
   await page.route("**/api/v1/local-llms/discover", route => route.fulfill({ json: { runtimes: [{ kind: "ollama", name: "Local Ollama",
-    base_url: local.base_url, status: "running", models: [{ alias: "a", provider_model_id: "model-a" }, { alias: "e", provider_model_id: "embed-b" }] }] } }));
+    base_url: local.base_url, status: "running", models: [{ alias: "a", provider_model_id: "model-a" }, { alias: "b", provider_model_id: "model-b" }], skipped_models: ["embed-c"] }] } }));
   await page.route("**/api/v1/providers", async route => {
     if (route.request().method() === "POST") {
       const body = route.request().postDataJSON();
@@ -28,6 +28,8 @@ test("a first visit opens setup and reaches a first message", async ({ page }) =
   });
   await page.goto("/");
   await expect(page).toHaveURL(/\/setup$/);
+  await expect(page.getByText("Left out because it cannot answer messages: embed-c.")).toBeVisible();
+  await page.getByRole("checkbox", { name: "model-b" }).uncheck();
   await page.getByRole("button", { name: "Connect 1 model", exact: true }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Continue without cloud" }).click();
