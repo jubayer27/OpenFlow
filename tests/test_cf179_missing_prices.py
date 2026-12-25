@@ -270,3 +270,46 @@ def test_setup_list_carries_the_advertised_cache_write_price(monkeypatch):
     respond(monkeypatch, lambda _: httpx.Response(200, content=json.dumps({"data": [item]})))
     result = asyncio.run(live_provider.preview_provider_models("openrouter", "key"))
     assert result["models"][0]["cache_write_usd_per_million"] == "2.5"
+
+
+# Refusals name their limit ---------------------------------------------------------------
+def test_refusal_names_the_limit_that_refused(client, monkeypatch):  # noqa: F811
+    respond(monkeypatch, lambda _: openai_answer(0))
+    model = saved_earlier(**{WRITE: 1250})
+
+    def refused(workflow, **caps):
+        names = {"tokens": "Tokens", "usd": "Cost-Usd", "ms": "Latency-Ms"}
+        headers = {"X-OpenFlow-Budget-Tokens": "100000"}
+        headers |= {f"X-OpenFlow-Budget-{names[k]}": v for k, v in caps.items()}
+        for _ in range(8):
+            response = proxy(client, model, workflow, headers)
+            if response.status_code == 402:
+                break
+        assert response.status_code == 402
+        assert response.json()["error"]["denial_kind"] == "exhausted"
+        return response.json()["error"]["message"], response.json()["openflow"]
+
+    message, facts = refused("dollars", usd="0.0011")
+    asked, left = facts["requested_micro_usd"], facts["remaining_micro_usd"]
+    assert asked > left and "tokens" not in message
+    assert f"up to ${asked / 1e6:.6f}".rstrip("0") in message
+    assert f"only ${left / 1e6:.6f}".rstrip("0") in message and "of $0.0011 remains" in message
+    message, _ = refused("tokens", tokens="1000", usd="1")
+    assert "tokens but only" in message and "of 1,000 remain" in message and "$" not in message
+    message, _ = refused("both", tokens="64", usd="0.0001")
+    assert "of 64 remain" in message and "of $0.0001 remains" in message
+
+
+def test_dollar_refusal_caused_by_a_hold_says_so(client, monkeypatch):  # noqa: F811
+    respond(monkeypatch, lambda _: httpx.Response(500))
+    model = saved_earlier(**{WRITE: 1250})
+    headers = {"X-OpenFlow-Budget-Tokens": "100000", "X-OpenFlow-Budget-Cost-Usd": "0.0011",
+               "X-OpenFlow-Policy": "budgeted_continuation"}
+    assert proxy(client, model, "held", headers).status_code == 502
+    refused = proxy(client, model, "held", headers)
+    assert refused.status_code == 402
+    error = refused.json()["error"]
+    assert error["denial_kind"] == "hold" and " and $0.0" in error["message"]
+    # A call that is too dear even without the hold is not told to settle the hold first.
+    larger = proxy(client, model, "held", headers, max_tokens=1000).json()["error"]
+    assert larger["denial_kind"] == "exhausted" and "could cost up to" in larger["message"]
