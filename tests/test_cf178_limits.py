@@ -169,7 +169,8 @@ def test_paid_routes_settle_their_real_cost(client, monkeypatch):  # noqa: F811
 def test_free_models_and_demo_requests_need_no_allowance(client, monkeypatch):  # noqa: F811
     respond(monkeypatch, lambda _: answer())
     model = add(
-        client, input_micro_usd_per_1k=0, output_micro_usd_per_1k=0, free_quota_confirmed=True
+        client, input_micro_usd_per_1k=0, output_micro_usd_per_1k=0,
+        cache_write_micro_usd_per_1k=None, free_quota_confirmed=True
     )
     limit(client, "0")
     assert proxy(client, model).status_code == 200

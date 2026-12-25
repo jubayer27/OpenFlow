@@ -248,8 +248,10 @@ def _unreachable() -> ProviderObservation:
 
 
 def _http_error_code(status_code: int) -> str:
-    if status_code in (401, 403):
+    if status_code == 401:
         return "provider_auth_rejected"
+    if status_code == 403:
+        return "provider_permission_denied"
     if status_code == 429:
         return "provider_rate_limited"
     return f"provider_http_{status_code}"
@@ -1552,6 +1554,11 @@ async def _generate_ollama_native(
         return ProviderObservation(None, usage, "error", "provider_response_or_transport_error")
 
 
+def _priced(observation: ProviderObservation, model: ModelDescriptor) -> ProviderObservation:
+    """CF-168: settle at the provider's billing classes when it reports them."""
+    return replace(observation, usage=with_billed_cost(model, observation.usage))
+
+
 async def generate(
     store: Store,
     model: ModelDescriptor,
@@ -1574,7 +1581,7 @@ async def generate(
         return ProviderObservation(None, None, "error", "provider_configuration_unavailable")
     kind = config.get("kind", "compatible")
     if kind == "anthropic":
-        return await _generate_anthropic(
+        observation = await _generate_anthropic(
             config,
             key,
             model,
@@ -1589,8 +1596,9 @@ async def generate(
             preempt_chars_per_token=preempt_chars_per_token,
             preempt_only_unclosed_thinking=preempt_only_unclosed_thinking,
         )
+        return _priced(observation, model)
     if kind == "gemini":
-        return await _generate_gemini(
+        observation = await _generate_gemini(
             config,
             key,
             model,
@@ -1605,6 +1613,7 @@ async def generate(
             preempt_chars_per_token=preempt_chars_per_token,
             preempt_only_unclosed_thinking=preempt_only_unclosed_thinking,
         )
+        return _priced(observation, model)
     if _ollama_native_eligible(config, model, messages, tools):
         return await _generate_ollama_native(
             config,
@@ -1648,10 +1657,7 @@ async def generate(
             "provider_prompt_truncated",
             observation.reported_model_id,
         )
-    if observation.usage is not None:
-        # CF-168: settle at the provider's billing classes when it reports them.
-        observation = replace(observation, usage=with_billed_cost(model, observation.usage))
-    return observation
+    return _priced(observation, model)
 
 
 def _advertised_model(item: dict) -> dict:
@@ -1677,6 +1683,7 @@ def _advertised_model(item: dict) -> dict:
         or limit(item.get("outputTokenLimit")),
         "input_usd_per_million": usd_per_million(pricing.get("prompt")),
         "output_usd_per_million": usd_per_million(pricing.get("completion")),
+        "cache_write_usd_per_million": usd_per_million(pricing.get("input_cache_write")),
     }
 
 
@@ -1695,8 +1702,11 @@ async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str
             make_client() as client,
             client.stream("GET", base_url + "/models", headers=headers) as response,
         ):
-            if response.status_code in (401, 403):
+            # Gemini answers 400 to a key that it does not know.
+            if response.status_code == 401 or (kind == "gemini" and response.status_code == 400):
                 status = "credential_rejected"
+            elif response.status_code == 403:
+                status = "credential_forbidden"
             elif response.status_code == 200:
                 body = bytearray()
                 async for chunk in response.aiter_bytes():

@@ -418,7 +418,7 @@ class HostedWorkflow:
             },
         )
         record.update(
-            state="received" if obs.usage is not None else "usage_unknown",
+            state="received" if obs.usage is not None and obs.usage.known else "usage_unknown",
             provider_error=obs.error,
             reported_model_id=obs.reported_model_id,
             output_artifact=output_id,

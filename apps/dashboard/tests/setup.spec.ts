@@ -70,9 +70,15 @@ test("cloud setup lists models for a key and keeps the key out of the page", asy
   await page.getByRole("button", { name: "Find models" }).click();
   await page.getByLabel("Model", { exact: true }).fill("vendor/model");
   await expect(page.getByLabel("Context size, tokens")).toHaveValue("8192");
+  // No cache-write price was advertised, so it is asked for, and the form cannot be sent without it.
+  const write = page.getByLabel("Cache-write price, USD per 1M tokens");
+  await expect(write).toHaveValue("");
+  expect(await write.evaluate((field: HTMLInputElement) => field.checkValidity())).toBe(false);
+  await page.getByRole("button", { name: "None listed: use the input price" }).click();
+  await expect(write).toHaveValue("0.07");
   await page.getByRole("button", { name: "Connect OpenRouter" }).click();
   await expect(page.getByText("OpenRouter connected.")).toBeVisible();
-  expect(body).toMatchObject({ kind: "openrouter", models: [{ provider_model_id: "vendor/model", input_micro_usd_per_1k: 70, output_micro_usd_per_1k: 600 }] });
+  expect(body).toMatchObject({ kind: "openrouter", models: [{ provider_model_id: "vendor/model", input_micro_usd_per_1k: 70, output_micro_usd_per_1k: 600, cache_write_micro_usd_per_1k: 70 }] });
   expect(await page.content()).not.toContain("test-only-ui-secret");
 });
 

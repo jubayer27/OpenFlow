@@ -7,7 +7,7 @@ import { api, microPer1k, type Provider } from "../lib/api";
 type LocalModel = Record<string, unknown> & { alias: string; provider_model_id: string };
 type Runtime = { kind: string; name: string; base_url: string; status: string; models: LocalModel[]; skipped_models?: string[] };
 type Advertised = { id: string; context_limit: number | null; output_limit: number | null;
-  input_usd_per_million: string | null; output_usd_per_million: string | null };
+  input_usd_per_million: string | null; output_usd_per_million: string | null; cache_write_usd_per_million?: string | null };
 
 const CLOUD = [
   { kind: "openai", name: "OpenAI", keys: "https://platform.openai.com/api-keys", prices: "https://openai.com/api/pricing/" },
@@ -91,11 +91,25 @@ export function FreeQuota({ checked, onChange }: { checked: boolean; onChange: (
     <span>This model is free on my account. Spending limits will count it as $0.</span></label>;
 }
 
+/** Asked for every paid model: writes to a provider's prompt cache can cost more than plain input. */
+export function CacheWritePrice({ label, value, input, onChange }: { label: string; value: string; input: string; onChange: (value: string) => void }) {
+  return <div><label>{label}<input required type="number" min="0" step="any" value={value} onChange={e => onChange(e.target.value)} /></label>
+    <button type="button" className="button secondary small" style={{ whiteSpace: "normal" }} disabled={!input} onClick={() => onChange(input)}>None listed: use the input price</button></div>;
+}
+
+/** Google and Groq list no charge for cache writes. */
+export const billsCacheWrites = (kind?: string) => kind !== "gemini" && kind !== "groq";
+
+export const KEY_PROBLEMS: Record<string, string> = {
+  credential_rejected: "does not accept this key. Copy the whole key again, or create a new one.",
+  credential_forbidden: "knows this key, but the key has no permission to list models. Check its permissions and project on the provider's site.",
+};
+
 /** Key first, then a model from the provider's own list, then the limits and prices used for budgets. */
 export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<void> }) {
   const [kind, setKind] = useState("");
   const [models, setModels] = useState<Advertised[] | null>(null);
-  const [form, setForm] = useState({ id: "", tier: "medium", context: "", output: "", input: "", out: "", free: false });
+  const [form, setForm] = useState({ id: "", tier: "medium", context: "", output: "", input: "", out: "", write: "", free: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = useRef<HTMLInputElement>(null);
@@ -103,19 +117,20 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
 
   function choose(next: string) {
     if (key.current) key.current.value = "";
-    setKind(next); setModels(null); setError(""); setForm({ id: "", tier: "medium", context: "", output: "", input: "", out: "", free: false });
+    setKind(next); setModels(null); setError(""); setForm({ id: "", tier: "medium", context: "", output: "", input: "", out: "", write: "", free: false });
   }
   function pick(id: string) {
     const m = models?.find(item => item.id === id);
     setForm(previous => ({ ...previous, id, context: String(m?.context_limit ?? ""), output: String(m?.output_limit ?? ""),
-      input: m?.input_usd_per_million ?? "", out: m?.output_usd_per_million ?? "", free: false }));
+      input: m?.input_usd_per_million ?? "", out: m?.output_usd_per_million ?? "", write: m?.cache_write_usd_per_million ?? "", free: false }));
   }
   const zeroPriced = form.input !== "" && form.out !== "" && Number(form.input) === 0 && Number(form.out) === 0;
+  const asksWrite = billsCacheWrites(kind) && !zeroPriced;
   async function findModels() {
     setBusy(true); setError("");
     try {
-      const result = await api<{ health: string; models: Advertised[] }>("/v1/providers/preview", { kind, api_key: key.current?.value.trim() });
-      if (result.health === "credential_rejected") setError(`${provider?.name} rejected this key. Check it and try again.`);
+      const result = await api<{ health: string; models: Advertised[] }>("/v1/providers/preview", { kind, api_key: key.current?.value.replace(/\s+/g, "") });
+      if (KEY_PROBLEMS[result.health]) setError(`${provider?.name} ${KEY_PROBLEMS[result.health]}`);
       else if (result.health !== "metadata_accessible") setError(`Could not reach ${provider?.name}. Check your internet connection and try again.`);
       else if (!result.models.length) setError("This key has no models available.");
       else setModels(result.models);
@@ -125,10 +140,11 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
     if (!provider) return;
     setBusy(true); setError("");
     try {
-      await api("/v1/providers", { name: provider.name, kind, api_key: key.current?.value.trim(), models: [{
+      await api("/v1/providers", { name: provider.name, kind, api_key: key.current?.value.replace(/\s+/g, ""), models: [{
         alias: alias(form.id), provider_model_id: form.id, tier: form.tier,
         context_limit: Number(form.context), output_limit: Number(form.output),
         input_micro_usd_per_1k: microPer1k(form.input), output_micro_usd_per_1k: microPer1k(form.out),
+        ...(asksWrite ? { cache_write_micro_usd_per_1k: microPer1k(form.write) } : {}),
         ...(zeroPriced && form.free ? { free_quota_confirmed: true } : {}),
         price_source: provider.prices, price_checked_on: new Date().toISOString().slice(0, 10),
         token_parameter: kind === "openai" || kind === "groq" ? "max_completion_tokens" : "max_tokens",
@@ -154,6 +170,7 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
         <div className="form-grid">
           <label>Input price, USD per 1M tokens<input required type="number" min="0" step="any" value={form.input} onChange={e => setForm({ ...form, input: e.target.value })} /></label>
           <label>Output price, USD per 1M tokens<input required type="number" min="0" step="any" value={form.out} onChange={e => setForm({ ...form, out: e.target.value })} /></label>
+          {asksWrite && <CacheWritePrice label="Cache-write price, USD per 1M tokens" value={form.write} input={form.input} onChange={write => setForm({ ...form, write })} />}
           <label>Context size, tokens<input required type="number" min="1" value={form.context} onChange={e => setForm({ ...form, context: e.target.value })} /></label>
           <label>Longest reply, tokens<input required type="number" min="1" value={form.output} onChange={e => setForm({ ...form, output: e.target.value })} /></label>
           <label>Use it for<select value={form.tier} onChange={e => setForm({ ...form, tier: e.target.value })}>

@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, microPer1k, type Provider as ApiProvider } from "../lib/api";
-import { CloudSetup, FreeQuota, LocalSetup } from "./provider-setup";
+import { billsCacheWrites, CacheWritePrice, CloudSetup, FreeQuota, KEY_PROBLEMS, LocalSetup } from "./provider-setup";
 
 type Provider = { id: string; name: string; synthetic: boolean; local?: boolean; enabled?: boolean;
-  health: string; credential_status: string; models: string[]; base_url?: string; kind?: string; stale_price_models?: string[];
+  health: string; credential_status: string; models: string[]; base_url?: string; kind?: string; stale_price_models?: string[]; missing_cache_write_price_models?: string[];
   model_config?: Array<{alias: string; provider_model_id: string; [key: string]: unknown}> };
 type ModelForm = { alias: string; provider_model_id: string; tier: string; context_limit: string;
   output_limit: string; input_price: string; output_price: string; cached_price: string; cache_write_price: string; long_cache_write_price: string; price_source: string;
@@ -23,6 +23,7 @@ const defaultPriceSource = (kind: string) =>
   : kind === "local_openai" ? "https://localhost.localdomain/local-model"
   : "https://openrouter.ai/models";
 const isZeroPriced = (m: ModelForm) => m.input_price.trim() !== "" && m.output_price.trim() !== "" && Number(m.input_price) === 0 && Number(m.output_price) === 0;
+const asksCacheWrite = (kind: string | undefined, m: ModelForm) => !isLocalKind(kind) && billsCacheWrites(kind) && !isZeroPriced(m);
 /** Prices beyond plain input and output; each is omitted when blank. */
 const extraCosts = (m: ModelForm) => ({
   ...(isZeroPriced(m) && m.free_quota ? { free_quota_confirmed: true } : {}),
@@ -62,6 +63,44 @@ function ImageCost({ model, onSave }: { model: string; onSave: (tokens: number) 
     <p className="small-copy" role="status">Images are off for {model} until OpenFlow knows what one can cost. Find the largest number of tokens for one image on the provider&apos;s price page.</p>
     <label>Most tokens for one image<input required type="number" min="1" max="1000000" value={tokens} onChange={e => setTokens(e.target.value)} /></label>
     <button className="button secondary small">Turn images on</button></form>;
+}
+
+const perMillion = (micro: unknown) => typeof micro === "number" ? String(micro / 1000) : "";
+
+/** Prices change, and every spending limit depends on them. */
+function EditPrices({ provider, onSaved }: { provider: Provider; onSaved: () => Promise<void> }) {
+  const [rows, setRows] = useState(() => (provider.model_config ?? []).map(m => ({ alias: m.alias, name: m.provider_model_id,
+    input: perMillion(m.input_micro_usd_per_1k), output: perMillion(m.output_micro_usd_per_1k), cached: perMillion(m.cached_input_micro_usd_per_1k),
+    write: perMillion(m.cache_write_micro_usd_per_1k), long: perMillion(m.extended_cache_write_micro_usd_per_1k), free: Boolean(m.free_quota_confirmed) })));
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  type Row = (typeof rows)[number];
+  const edit = (alias: string, change: Partial<Row>) => setRows(previous => previous.map(r => r.alias === alias ? { ...r, ...change } : r));
+  const zero = (r: Row) => r.input !== "" && r.output !== "" && Number(r.input) === 0 && Number(r.output) === 0;
+  const optional = (value: string) => value.trim() ? microPer1k(value) : null;
+  return <form className="spaced" aria-label={`Prices for ${provider.name}`} onSubmit={async e => {
+    e.preventDefault(); setBusy(true); setError("");
+    try {
+      await api(`/v1/providers/${provider.id}`, { models: provider.model_config!.map(m => {
+        const r = rows.find(row => row.alias === m.alias)!;
+        return { ...m, input_micro_usd_per_1k: microPer1k(r.input), output_micro_usd_per_1k: microPer1k(r.output),
+          cached_input_micro_usd_per_1k: optional(r.cached), cache_write_micro_usd_per_1k: optional(r.write),
+          extended_cache_write_micro_usd_per_1k: optional(r.long), free_quota_confirmed: zero(r) && r.free,
+          price_checked_on: new Date().toISOString().slice(0, 10) };
+      }) }, "PATCH");
+      await onSaved();
+    } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
+  }}>
+    <p className="small-copy">In USD per 1M tokens, from the provider&apos;s price page. New prices apply to new calls. Saving also records today as the date you checked them.</p>
+    {rows.map(r => <fieldset key={r.alias}><legend>{r.name}</legend><div className="form-grid">
+      <label>Input<input required type="number" min="0" step="any" value={r.input} onChange={e => edit(r.alias, { input: e.target.value })} /></label>
+      <label>Output<input required type="number" min="0" step="any" value={r.output} onChange={e => edit(r.alias, { output: e.target.value })} /></label>
+      <label>Cached input (optional)<input type="number" min="0" step="any" value={r.cached} onChange={e => edit(r.alias, { cached: e.target.value })} /></label>
+      {billsCacheWrites(provider.kind) && !zero(r) && <CacheWritePrice label="Cache write" value={r.write} input={r.input} onChange={write => edit(r.alias, { write })} />}
+      <label>Longer cache write, 1 hour or more (optional)<input type="number" min="0" step="any" value={r.long} onChange={e => edit(r.alias, { long: e.target.value })} /></label>
+    </div>{zero(r) && <FreeQuota checked={r.free} onChange={free => edit(r.alias, { free })} />}</fieldset>)}
+    {error && <p className="notice error" role="alert">{error}</p>}
+    <button className="button primary small" disabled={busy}>{busy ? "Saving…" : "Save prices"}</button></form>;
 }
 
 function RotateCredential({ id, onSaved }: { id: string; onSaved: () => Promise<void> }) {
@@ -126,7 +165,7 @@ function AddModelInline({ id, kind, onSaved }: { id: string; kind?: string; onSa
       <label>Input USD per million tokens<input required type="number" min="0" step="0.001" value={m.input_price} onChange={e => setM({...m,input_price:e.target.value})} /></label>
       <label>Output USD per million tokens<input required type="number" min="0" step="0.001" value={m.output_price} onChange={e => setM({...m,output_price:e.target.value})} /></label>
       <label>Cached input USD per million (optional)<input type="number" min="0" step="0.001" value={m.cached_price} onChange={e => setM({...m,cached_price:e.target.value})} /></label>
-      <label>Cache write USD per million (optional)<input type="number" min="0" step="0.001" value={m.cache_write_price} onChange={e => setM({...m,cache_write_price:e.target.value})} /></label>
+      {asksCacheWrite(kind, m) && <CacheWritePrice label="Cache write USD per million tokens" value={m.cache_write_price} input={m.input_price} onChange={cache_write_price => setM({ ...m, cache_write_price })} />}
       <label>One-hour cache write USD per million (optional)<input type="number" min="0" step="0.001" value={m.long_cache_write_price} onChange={e => setM({...m,long_cache_write_price:e.target.value})} /></label>
       <label>Price checked on<input required type="date" value={m.price_checked_on} onChange={e => setM({...m,price_checked_on:e.target.value})} /></label>
       <label>Price source URL<input required type="url" value={m.price_source} onChange={e => setM({ ...m, price_source: e.target.value })} /></label>
@@ -148,6 +187,7 @@ export default function ProviderConnections() {
   const [busy, setBusy] = useState(false);
   const [rotating, setRotating] = useState("");
   const [addingModelFor, setAddingModelFor] = useState("");
+  const [pricing, setPricing] = useState("");
   const [deleting, setDeleting] = useState("");
   const [metadata, setMetadata] = useState<Record<string, string[]>>({});
   const [loaded, setLoaded] = useState(false);
@@ -165,8 +205,9 @@ export default function ProviderConnections() {
     {live.length === 0 && loaded && <p className="small-copy">Nothing connected yet. Start with a model on this computer or a cloud provider below.</p>}
     {live.map(provider => <section className="card padded" key={provider.id}>
       <div className="section-heading"><h2>{provider.name}</h2><span className="badge">{provider.local ? (provider.enabled ? "Local · $0" : "Local · Disabled") : provider.enabled ? "Enabled" : "Disabled"}</span></div>
-      <p className="small-copy">{provider.base_url} · {provider.local ? "No key needed" : "Key stored encrypted"} · {({ not_checked: "Not checked yet", metadata_accessible: "Reachable", credential_rejected: "Key rejected", unreachable: "Could not connect" } as Record<string, string>)[provider.health] ?? provider.health}</p>
-      {provider.stale_price_models?.length ? <p className="small-copy" role="status">Price not re-checked in 90+ days: {provider.stale_price_models.join(", ")}. Cost limits use these prices, so update them from the provider&apos;s price page.</p> : null}
+      <p className="small-copy">{provider.base_url} · {provider.local ? "No key needed" : "Key stored encrypted"} · {({ not_checked: "Not checked yet", metadata_accessible: "Reachable", credential_rejected: "Key not accepted", credential_forbidden: "Key has no permission", unreachable: "Could not connect" } as Record<string, string>)[provider.health] ?? provider.health}</p>
+      {provider.stale_price_models?.length ? <p className="small-copy" role="status">Price not re-checked in 90+ days: {provider.stale_price_models.join(", ")}. Cost limits use these prices, so check them with Edit prices.</p> : null}
+      {provider.missing_cache_write_price_models?.length ? <p className="small-copy" role="status">Cache-write price missing: {provider.missing_cache_write_price_models.join(", ")}. If the provider bills a cache write, the cost of that call stays held as unknown. Add the price with Edit prices.</p> : null}
       <div className="chips">{provider.models.map((id, i) => <span className="badge" key={id}>{provider.model_config?.[i]?.provider_model_id || id}</span>)}</div>
       {metadata[provider.id] && provider.model_config?.map(model => {
         const ids = metadata[provider.id];
@@ -192,7 +233,7 @@ export default function ProviderConnections() {
         <button className="button secondary" disabled={busy || !provider.enabled} onClick={async () => {
           setBusy(true); setError(""); try { const result = await api<{ health: string; model_ids: string[] }>(`/v1/providers/${provider.id}/check`, {});
             setMetadata(previous => ({...previous,[provider.id]:result.model_ids}));
-            setNotice(result.health === "metadata_accessible" ? `Connected. ${result.model_ids.length} models are available. No message was sent.` : result.health === "credential_rejected" ? "The provider rejected this key. Replace it and test again." : "Could not reach this provider. Check that it is running or that you are online."); await refresh();
+            setNotice(result.health === "metadata_accessible" ? `Connected. ${result.model_ids.length} models are available. No message was sent.` : KEY_PROBLEMS[result.health] ? `${provider.name} ${KEY_PROBLEMS[result.health]}` : "Could not reach this provider. Check that it is running or that you are online."); await refresh();
           } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
         }}>Test connection</button>
         <button className="button secondary" disabled={busy} onClick={async () => {
@@ -200,6 +241,7 @@ export default function ProviderConnections() {
           catch (e) { setError((e as Error).message); } finally { setBusy(false); }
         }}>{provider.enabled ? "Turn off" : "Turn on"}</button>
         {!provider.local && <button className="button secondary" onClick={() => setRotating(rotating === provider.id ? "" : provider.id)}>Replace key</button>}
+        {!provider.local && <button className="button secondary" onClick={() => setPricing(pricing === provider.id ? "" : provider.id)}>Edit prices</button>}
         <button className="button secondary" onClick={() => setAddingModelFor(addingModelFor === provider.id ? "" : provider.id)}>Add model</button>
         <button className="button secondary" onClick={() => setDeleting(deleting === provider.id ? "" : provider.id)}>Delete</button>
       </div>{deleting === provider.id && <div className="spaced" role="group" aria-label={`Delete ${provider.name}`}>
@@ -208,6 +250,7 @@ export default function ProviderConnections() {
           setBusy(true); setError(""); try { await api(`/v1/providers/${provider.id}/delete`, {}); setDeleting(""); await refresh(); setNotice(`${provider.name} deleted.`); }
           catch (e) { setError((e as Error).message); } finally { setBusy(false); }
         }}>Delete {provider.name}</button><button className="button secondary" onClick={() => setDeleting("")}>Keep it</button></div></div>}
+      {pricing === provider.id && <EditPrices provider={provider} onSaved={async () => { await refresh(); setPricing(""); setNotice(`Prices saved for ${provider.name}.`); }} />}
       {rotating === provider.id && <RotateCredential id={provider.id} onSaved={async () => { await refresh(); setRotating(""); }} />}
       {addingModelFor === provider.id && <AddModelInline id={provider.id} kind={provider.base_url?.includes("nvidia") ? "nvidia" : provider.kind || "openrouter"} onSaved={async () => { await refresh(); setAddingModelFor(""); setNotice("Model added to provider."); }} />}</>}
     </section>)}
@@ -257,7 +300,7 @@ export default function ProviderConnections() {
         <label>Input USD per million tokens<input required type="number" min="0" step="0.001" value={model.input_price} onChange={e => editModel(index, "input_price", e.target.value)} /></label>
         <label>Output USD per million tokens<input required type="number" min="0" step="0.001" value={model.output_price} onChange={e => editModel(index, "output_price", e.target.value)} /></label>
         <label>Cached input USD per million (optional)<input type="number" min="0" step="0.001" value={model.cached_price} onChange={e => editModel(index, "cached_price", e.target.value)} /></label>
-        <label>Cache write USD per million (optional)<input type="number" min="0" step="0.001" value={model.cache_write_price} onChange={e => editModel(index, "cache_write_price", e.target.value)} /></label>
+        {asksCacheWrite(kind, model) && <CacheWritePrice label="Cache write USD per million tokens" value={model.cache_write_price} input={model.input_price} onChange={value => editModel(index, "cache_write_price", value)} />}
         <label>One-hour cache write USD per million (optional)<input type="number" min="0" step="0.001" value={model.long_cache_write_price} onChange={e => editModel(index, "long_cache_write_price", e.target.value)} /></label>
         <label>Price source URL<input required type="url" value={model.price_source} onChange={e => editModel(index, "price_source", e.target.value)} /></label>
         <label>Price checked on<input required type="date" value={model.price_checked_on} onChange={e => editModel(index, "price_checked_on", e.target.value)} /></label>

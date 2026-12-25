@@ -81,6 +81,7 @@ def connection(kind: str = "groq", model: str = "example-model", price: int = 10
             "provider_model_id": model,
             "input_micro_usd_per_1k": price,
             "output_micro_usd_per_1k": price,
+            "cache_write_micro_usd_per_1k": price,
         }
     ]
     return config

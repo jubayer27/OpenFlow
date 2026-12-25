@@ -25,6 +25,7 @@ def add_provider(client, kind, price):
     config["name"] = kind
     config["models"][0]["input_micro_usd_per_1k"] = price
     config["models"][0]["output_micro_usd_per_1k"] = price
+    config["models"][0]["cache_write_micro_usd_per_1k"] = price
     config["models"][0]["free_quota_confirmed"] = price == 0
     response = client.post("/v1/providers", json=config)
     assert response.status_code == 201, response.text

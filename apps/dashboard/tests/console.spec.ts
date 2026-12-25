@@ -98,6 +98,7 @@ test("provider setup stores a credential once and exposes live routing without c
   await page.getByLabel("Context limit", { exact: true }).fill("8192");
   await page.getByLabel("Output limit", { exact: true }).fill("1024");
   await page.getByLabel("Input USD per million tokens", { exact: true }).fill("1");
+  await page.getByRole("button", { name: "None listed: use the input price" }).click();
   await page.getByLabel("Output USD per million tokens", { exact: true }).fill("2");
   await page.getByLabel("Price source URL", { exact: true }).fill("https://example.invalid/offline-fixture");
   await page.getByRole("button", { name: "Save provider connection", exact: true }).click();

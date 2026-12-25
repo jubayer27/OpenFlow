@@ -36,7 +36,31 @@ DELETED = "deleted"
 # OpenAI and Vertex charge more for every token of a request longer than this, and a model here
 # has one price, so paid cloud models are not sent longer prompts.
 LONG_PROMPT_TOKENS = 200_000
+# Claude Haiku 5.5 is the exception: its higher price starts at half that length.
+_SHORT_PRICE_STEP = re.compile(r"haiku-5[-.]5(?!\d)", re.IGNORECASE)
+# Their price lists have no cache-write charge, so the price is not asked for.
+NO_CACHE_WRITE_CHARGE = frozenset({"gemini", "groq"})
 _vault_lock = RLock()
+
+
+def long_prompt_tokens(model_id: str) -> int:
+    """Longest prompt that this model still bills at its normal price."""
+    # One less than 100,000, because Vertex AI already charges more at that length.
+    return 99_999 if _SHORT_PRICE_STEP.search(model_id) else LONG_PROMPT_TOKENS
+
+
+def clean_api_key(value: str) -> str:
+    """Keys contain no white space; a pasted one can bring spaces and line breaks along."""
+    return "".join(value.split())
+
+
+def cache_write_price_missing(kind: str, model: dict) -> bool:
+    """A paid cloud model that may bill cache writes at a price nobody entered."""
+    return (
+        kind not in LOCAL_KINDS | NO_CACHE_WRITE_CHARGE
+        and bool(model["input_micro_usd_per_1k"] or model["output_micro_usd_per_1k"])
+        and model.get("cache_write_micro_usd_per_1k") is None
+    )
 
 
 def validate_endpoint(value: str, *, kind: str = "compatible") -> str:
@@ -173,7 +197,13 @@ def require_known_costs(
     """
     if kind in LOCAL_KINDS:
         return
-    fields = ("alias", "input_micro_usd_per_1k", "output_micro_usd_per_1k", "supports_vision")
+    fields = (
+        "alias",
+        "input_micro_usd_per_1k",
+        "output_micro_usd_per_1k",
+        "cache_write_micro_usd_per_1k",
+        "supports_vision",
+    )
     known = {tuple(item.get(f) for f in fields) for item in saved or []}
     for model in models:
         if tuple(getattr(model, f) for f in fields) in known:
@@ -183,6 +213,12 @@ def require_known_costs(
             raise ConnectionConfigError(
                 f"{model.provider_model_id} has a price of 0, so spending limits would not see it. "
                 "Enter its price, or confirm that your account uses it for free."
+            )
+        if cache_write_price_missing(kind, model.model_dump()):
+            raise ConnectionConfigError(
+                f"Enter the cache-write price of {model.provider_model_id}. Some providers charge "
+                "more for input that they store for reuse. If the price page lists no such price, "
+                "enter the input price."
             )
         if paid and model.supports_vision and model.max_tokens_per_image is None:
             raise ConnectionConfigError(
@@ -203,7 +239,10 @@ class ConnectionCreate(BaseModel):
 
     @model_validator(mode="after")
     def valid_config(self):
-        raw_key = self.api_key.get_secret_value().strip()
+        raw_key = clean_api_key(self.api_key.get_secret_value())
+        if not raw_key.isascii() or not raw_key.isprintable():
+            raise ValueError("The API key contains characters that no key has. Copy it again.")
+        self.api_key = SecretStr(raw_key)
         if not raw_key:
             if self.kind not in LOCAL_KINDS:
                 raise ValueError("Cloud provider connections require a non-empty API key")
@@ -277,6 +316,9 @@ def public_connection(row: ProviderConnectionRow) -> dict:
         "price_status": "local_free_unverified" if is_local else "user_supplied_unverified",
         # CF-161: cloud prices change; flag user-supplied prices that have not been re-checked.
         "stale_price_models": [] if is_local else stale_price_aliases(config["models"]),
+        "missing_cache_write_price_models": [
+            m["alias"] for m in config["models"] if cache_write_price_missing(config["kind"], m)
+        ],
     }
 
 
@@ -356,7 +398,9 @@ def update_connection(store: Store, connection_id: str, update: ConnectionUpdate
             validated = ConnectionCreate(**config, api_key=SecretStr(credential))
             row.config_json = validated.model_dump_json(exclude={"api_key"})
             if update.api_key is not None:
-                row.encrypted_key = vault().encrypt(credential.encode()).decode()
+                row.encrypted_key = vault().encrypt(
+                    validated.api_key.get_secret_value().encode()
+                ).decode()
                 row.health = "not_checked"
         if update.enabled is not None:
             row.enabled = int(update.enabled)
@@ -391,7 +435,7 @@ def load_connection(store: Store, connection_id: str) -> tuple[dict, str]:
             key = vault().decrypt(row.encrypted_key.encode()).decode()
         except InvalidToken as error:
             raise ValueError("Provider credential cannot be decrypted with this vault") from error
-        return config, key
+        return config, clean_api_key(key)
 
 
 def configured_models(
@@ -408,7 +452,9 @@ def configured_models(
             provider=connection["id"],
             provider_model_id=model["provider_model_id"],
             tier=model["tier"],
-            context_limit=min(model["context_limit"], LONG_PROMPT_TOKENS)
+            context_limit=min(
+                model["context_limit"], long_prompt_tokens(model["provider_model_id"])
+            )
             if paid(connection, model)
             else model["context_limit"],
             output_limit=model["output_limit"],
@@ -419,6 +465,7 @@ def configured_models(
             extended_cache_write_micro_usd_per_1k=model.get(
                 "extended_cache_write_micro_usd_per_1k"
             ),
+            cache_write_price_missing=cache_write_price_missing(connection["kind"], model),
             price_snapshot_id=f"user:{model['price_checked_on']}:{model['price_source']}",
             enabled=connection["enabled"]
             and not is_embedding_model(model["provider_model_id"])

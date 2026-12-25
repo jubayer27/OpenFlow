@@ -53,7 +53,7 @@ from sqlalchemy.orm import Session
 from computeflow import live_provider
 from computeflow.adaptive_policy import AdaptiveConformalPolicy, RollingQuantilePolicy
 from computeflow.allowance import Allowance
-from computeflow.connections import LONG_PROMPT_TOKENS, configured_models
+from computeflow.connections import configured_models, long_prompt_tokens
 from computeflow.contracts import (
     ChatMessage,
     ComputeBudget,
@@ -74,6 +74,7 @@ from computeflow.generation import (
 from computeflow.planner import (
     estimate_cost,
     estimate_tool_schema_tokens,
+    missing_price,
     profile,
     reservation_input_tokens,
     token_bound,
@@ -129,6 +130,12 @@ def _cost_of(usage: Usage, model: ModelDescriptor) -> int:
 def stream_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Tool calls as a streamed delta, where OpenAI clients need each call's index."""
     return [{"index": index, **call} for index, call in enumerate(tool_calls)]
+
+
+def _usd(micro_usd: int) -> str:
+    """Exact dollars with at least two decimals: a refusal can turn on a fraction of a cent."""
+    whole, _, cents = f"{micro_usd / 1_000_000:.6f}".partition(".")
+    return f"${whole}.{cents.rstrip('0').ljust(2, '0')}"
 
 
 def is_priced(model: ModelDescriptor) -> bool:
@@ -399,6 +406,8 @@ class WorkflowProxy:
         cum_overhead: float,
         action_id: str | None = None,
         requested_tokens: int | None = None,
+        requested_micro_usd: int = 0,
+        requested_latency_ms: int = 0,
         extra: dict[str, Any] | None = None,
         base_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any], dict[str, str]]:
@@ -408,10 +417,22 @@ class WorkflowProxy:
         hold_tokens = sum(h["held_tokens"] for h in holds)
         cap = budget.max_total_tokens
         remaining = None if cap is None else max(0, cap - snap.reserved_tokens)
+        # Same comparison as the ledger's own, so that the message names the limit that refused.
+        hold_cost = sum(h["held_micro_usd"] for h in holds)
+        cost_cap = None if budget.max_cost_usd is None else int(budget.max_cost_usd * 1_000_000)
+        cost_left = None if cost_cap is None else max(0, cost_cap - snap.reserved_micro_usd)
+        over_tokens = (
+            0 if cap is None else snap.reserved_tokens + (requested_tokens or 0) - cap
+        )
+        over_cost = (
+            0 if cost_cap is None else snap.reserved_micro_usd + requested_micro_usd - cost_cap
+        )
         fits_without_holds = (
             requested_tokens is not None
-            and cap is not None
-            and snap.reserved_tokens - hold_tokens + requested_tokens <= cap
+            and snap.model_calls < budget.max_model_calls
+            and (over_tokens > 0 or over_cost > 0)
+            and over_tokens <= hold_tokens
+            and over_cost <= hold_cost
         )
         if code == "actual_usage_exceeded_reservation":
             kind = "violation"
@@ -425,7 +446,7 @@ class WorkflowProxy:
             retryable = "after_reconciliation"
             message = (
                 f"Paused, budget may not be used up: {len(holds)} earlier call(s) reported no usage, so "
-                f"{hold_tokens:,} tokens are held until their usage is known. Reconcile them via "
+                f"{hold_tokens:,} tokens{f' and {_usd(hold_cost)}' if hold_cost else ''} are held until their usage is known. Reconcile them via "
                 f"POST /v1/workflow-proxy/workflows/{workflow_id}/reconcile (trusted provider usage, "
                 "or settle at the reserved amount), then retry this call."
             )
@@ -442,9 +463,23 @@ class WorkflowProxy:
         else:
             kind = "exhausted"
             retryable = False
-            need = f"needs {requested_tokens:,} tokens but " if requested_tokens is not None else ""
-            left = f"only {remaining:,} of {cap:,} remain" if remaining is not None else "headroom is used up"
-            message = f"Stopped: this call {need}{left}. Start a new workflow with a larger cap."
+            short = []
+            if over_tokens > 0:
+                short.append(
+                    f"needs {requested_tokens or 0:,} tokens but only {remaining:,} of {cap:,} remain"
+                )
+            if over_cost > 0:
+                short.append(
+                    f"could cost up to {_usd(requested_micro_usd)} but only {_usd(cost_left)} of "
+                    f"{_usd(cost_cap)} remains"
+                )
+            if not short and budget.max_latency_ms is not None and requested_latency_ms > 0:
+                short.append(
+                    f"needs up to {requested_latency_ms:,} ms, more than is left of this "
+                    f"workflow's {budget.max_latency_ms:,} ms"
+                )
+            reason = " and ".join(short) or "does not fit in what is left of the budget"
+            message = f"Stopped: this call {reason}. Start a new workflow with a larger cap."
         status = LEGACY_DENIAL_STATUS if _legacy_denial_requested(headers) else DENIAL_STATUS
         body: dict[str, Any] = {
             "error": {
@@ -466,6 +501,9 @@ class WorkflowProxy:
                 "remaining_tokens": remaining,
                 "requested_tokens": requested_tokens,
                 "max_total_tokens": cap,
+                "remaining_micro_usd": cost_left,
+                "requested_micro_usd": requested_micro_usd,
+                "max_micro_usd": cost_cap,
                 "model_calls": snap.model_calls,
                 "tool_calls": snap.tool_calls,
                 "proxy_overhead_ms": overhead_ms,
@@ -829,13 +867,14 @@ class WorkflowProxy:
             + tool_tokens
             + format_tokens
         )
-        if is_priced(model) and base_input_tokens > LONG_PROMPT_TOKENS:
+        price_step = long_prompt_tokens(model.provider_model_id or "")
+        if is_priced(model) and base_input_tokens > price_step:
             return None, (
                 400,
                 {
                     "error": {
                         "message": f"This prompt could reach {base_input_tokens:,} tokens. Providers "
-                        f"charge more above {LONG_PROMPT_TOKENS:,}, so it is not sent.",
+                        f"charge more above {price_step:,}, so it is not sent.",
                         "type": "invalid_request_error",
                         "code": "context_length_exceeded",
                     }
@@ -943,6 +982,8 @@ class WorkflowProxy:
                 cum_overhead=cum_overhead,
                 action_id=action_id,
                 requested_tokens=reserved_tokens,
+                requested_micro_usd=reserved_cost,
+                requested_latency_ms=estimated_latency_ms,
             )
 
         return {
@@ -1016,7 +1057,7 @@ class WorkflowProxy:
         if not usage_known:
             self._hold_since[action_id] = time.time()
         actual_cost = _cost_of(settle_usage, model) if usage_known else None
-        self._settle_allowance(ctx, actual_cost, reason=obs.error)
+        self._settle_allowance(ctx, actual_cost, reason=obs.error or missing_price(model, obs.usage))
 
         tool_budget_rejected = bool(
             obs.tool_calls and not ledger.reserve_tool(len(obs.tool_calls))
@@ -1382,6 +1423,11 @@ class WorkflowProxy:
             raise ValueError("Provide trusted usage or settle_at_reservation")
         # Price the late usage with the model that was actually reserved, not the pool's first model.
         model = self._priced_model(model_id or plan.model_id)
+        if missing_price(model, usage):
+            raise ValueError(
+                "This model has no cache-write price. Enter it in Connections first, or give the "
+                "cost from the provider's bill."
+            )
         result = ledger.reconcile_uncertain(action_id, usage, model)
         if self.allowance is not None:
             try:

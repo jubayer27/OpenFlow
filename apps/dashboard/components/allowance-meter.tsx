@@ -11,9 +11,15 @@ type Snapshot = { configured: boolean; month: Level | null; day: Level | null; w
 /** The provider refused these before generating, so its bill will normally show no charge. */
 const REFUSED: Record<string, string> = {
   provider_auth_rejected: "the provider rejected the API key",
+  provider_permission_denied: "the API key has no permission for this model",
   provider_rate_limited: "the provider's rate limit was reached",
   provider_http_400: "the provider rejected the request",
   provider_http_404: "the provider could not find the model",
+};
+
+/** The provider answered, but OpenFlow has no price for part of the charge. */
+const UNPRICED: Record<string, string> = {
+  cache_write_price_missing: "the provider billed cache writes, and this model has no cache-write price. Enter it in Connections, then enter the real cost here",
 };
 
 const dollars = (micro: number) => `$${(micro / 1e6).toFixed(micro < 10_000 ? 4 : 2)}`;
@@ -52,9 +58,10 @@ export default function AllowanceMeter({ refreshKey }: { refreshKey: number }) {
     </p>
     {snap.uncertain_turns.length > 0 && <div className="notice" role="status">
       {dollars(snap.uncertain_turns.reduce((n, t) => n + t.held_micro_usd, 0))} is held, not spent:
-      {" "}{snap.uncertain_turns.length} turn(s) ended without a usage report. Check your provider&apos;s bill, then settle each one.
+      {" "}{snap.uncertain_turns.length} turn(s) ended without a cost that OpenFlow can confirm. Check your provider&apos;s bill, then settle each one.
       <ul>{snap.uncertain_turns.map(t => <li key={t.action_id}>{t.label || "turn"} · {dollars(t.held_micro_usd)}{" "}
         {t.reason && REFUSED[t.reason] && <>· {REFUSED[t.reason]}{" "}</>}
+        {t.reason && UNPRICED[t.reason] && <>· {UNPRICED[t.reason]}{" "}</>}
         <button type="button" className="button secondary small" disabled={busy}
           onClick={() => void act("/v1/allowance/reconcile", { action_id: t.action_id, cost_usd: "0" })}>
           Not charged</button>{" "}

@@ -12,7 +12,7 @@ This feature supports the first product target: one trusted local user can conne
 6. Open **Live Router**, select **Live API**, choose automatic routing across enabled live models or one model, and preview the plan. Preview does not dispatch.
 7. Set the estimated cost, token, call and deadline caps. Authorize live calls in the form before executing. The submitted request and cap are recorded. The prompt leaves your machine for the selected provider; answers can contain prompt fragments and are retained locally.
 
-Disable a connection to stop future admission, or use **Rotate credential** to replace its key. Re-create a connection for a different model/price snapshot; previously saved request policy/model snapshots remain unchanged. In-flight calls cannot be recalled by disabling the connection.
+Disable a connection to stop future admission, or use **Rotate credential** to replace its key. Use **Edit prices** when a provider changes its prices; previously saved request policy/model snapshots remain unchanged. In-flight calls cannot be recalled by disabling the connection.
 
 ## Adapter contract
 
@@ -34,10 +34,17 @@ The local form is prepared with Lightning 30B-A3B (small candidate) and Super 12
 
 The host addition admits only integrate.api.nvidia.com under the HTTPS/443 and URL rules. An explicit administrator COMPUTEFLOW_PROVIDER_HOSTS override still takes precedence; add this exact host there if an installation sets its own list. Never use a wildcard.
 
-## Costs that limits depend on (CF-178)
+## Costs that limits depend on (CF-178, CF-179)
 
 - **Price of 0.** A new cloud model with both prices at 0 needs `free_quota_confirmed: true` (a checkbox in the dashboard), because spending limits cannot see a charge that is recorded as 0. Models saved earlier are not changed.
 - **Images.** A paid model with image support needs `max_tokens_per_image`, the most input tokens the provider bills for one image. Providers bill images differently by size and model, so there is no safe default. A paid model saved earlier without it does not accept images until you enter it in **Connections**.
-- **Long prompts.** Some providers charge a higher rate for every token once a prompt passes a threshold. A model here has one price, so a prompt that could exceed 200,000 tokens is not sent to a paid cloud model.
+- **Long prompts.** Some providers charge a higher rate for every token once a prompt passes a threshold. A model here has one price, so a prompt that could exceed 200,000 tokens is not sent to a paid cloud model. For Claude Haiku 5.5 the limit is 99,999 tokens, because its price goes up at 100,000.
 - **Service tier.** Calls to `api.openai.com` ask for the `default` tier. If the answer names another tier, its cost is unknown and the full hold stays until you settle it.
-- **One-hour cache writes** have their own optional price, `extended_cache_write_micro_usd_per_1k`.
+- **Cache writes.** Some providers store the prompt for reuse and bill that input above the plain input price (OpenAI and Anthropic list 1.25 times). A new paid model therefore needs `cache_write_micro_usd_per_1k`. If the price page lists none, enter the input price. Gemini and Groq list no such charge and are not asked.
+- **A charge without a price.** If an answer reports cache-write tokens and the model has no price for them, the cost of that call is unknown and its full hold stays until you settle it. A model saved earlier without the price keeps working; its holds assume 1.25 times the input price, and **Connections** asks for the real one. Cached reads without a price are booked at the input price, which is never too low.
+- **Longer cache writes** (one hour or more) have their own optional price, `extended_cache_write_micro_usd_per_1k`. OpenFlow does not ask providers for them. If an answer reports them and the price is missing, the cost is unknown.
+- **Changing prices.** **Edit prices** changes the saved prices of a connection and records the day you checked them. Calls that are already settled keep their cost.
+
+## Keys (CF-179)
+
+Spaces and line breaks in a pasted key are removed. "Key not accepted" means the provider does not know the key (401, or 400 from Gemini). "Key has no permission" means it knows the key but refuses the request (403); check the key's permissions and project on the provider's site.
