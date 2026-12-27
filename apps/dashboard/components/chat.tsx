@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUp, Check, Copy, MessageSquare, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
-import { api, errorText, Model, Result, usd } from "../lib/api";
+import { api, errorText, Model, Result, usd, startingRoute } from "../lib/api";
 import AllowanceMeter from "./allowance-meter";
 import CompoundWorkflow from "./compound-workflow";
 import LocalCompanion from "./local-companion";
@@ -172,9 +172,11 @@ function ConversationChat({onBusyChange,viewPicker}:{onBusyChange?:(busy:boolean
     try {
       const d = await api<{ models: Model[] }>("/v1/models");
       setModelsList(d.models);
-      const hasLive = d.models.some(m => m.enabled && m.local);
-      if (hasLive && !modeTouched.current) {
+      const start = modeTouched.current ? null : await startingRoute(d.models);
+      if (start && !modeTouched.current) {
         setMode("live");
+        setProviderScope(start.scope);
+        setCap(start.cap);
         setTokens(prev => (prev < 2048 ? 2048 : prev));
       }
     } catch { /* optional */ } finally { setModelsReady(true); }

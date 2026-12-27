@@ -84,6 +84,7 @@ test("the workspace file picker separates proposing an edit from applying it", a
     }
   });
   await page.goto("/playground");
+  await page.getByLabel("Model routing").selectOption("local");
   await page.getByRole("button", { name: "Workspace files" }).click();
   await page.getByRole("button", { name: "calc.py" }).click();
   await page.getByLabel("File to edit").selectOption("src/calc.py");
@@ -154,6 +155,7 @@ test("multi-file task patch reviews per-file diffs and applies atomically", asyn
     }
   });
   await page.goto("/playground");
+  await page.getByLabel("Model routing").selectOption("local");
   await page.getByRole("button", { name: "Workspace files" }).click();
   await page.getByRole("button", { name: "calc.py" }).click();
   await page.getByRole("button", { name: "helper.py" }).click();

@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { ArrowUpRight, FileText, FolderOpen, History, Plus, Send, ShieldCheck, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { api, costLabel, Result } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { api, costLabel, Model, Result, startingRoute, StartingRoute } from "../lib/api";
 import MarkdownView from "./markdown";
 
 type Route = "local" | "zero_price" | "cloud_and_local" | "plan_local" | "demo";
@@ -74,6 +74,8 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
   const [content, setContent] = useState("");
   const [route, setRoute] = useState<Route>(demo ? "demo" : "local");
   const [cap, setCap] = useState("0");
+  const start = useRef<StartingRoute>({ scope: "local", cap: "0" });
+  const routeTouched = useRef(demo);
   const [allowCloudFiles, setAllowCloudFiles] = useState(false);
   const [adaptive, setAdaptive] = useState(false);
   const [busy, setBusy] = useState(!!initialTaskId);
@@ -114,6 +116,11 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
 
   useEffect(() => {
     void refreshList();
+    void api<{ models: Model[] }>("/v1/models").then(data => startingRoute(data.models)).then(found => {
+      if (!found) return;
+      start.current = found;
+      if (!routeTouched.current) { setRoute(found.scope); setCap(found.cap); }
+    }).catch(() => { /* The local route stays selected, and running a task reports the problem. */ });
     if (!initialTaskId) return;
     let active = true;
     api<Thread>(`/v1/conversations/${initialTaskId}`)
@@ -144,8 +151,8 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
         if (!opened?.turns.some(turn => !turn.result && turn.status !== "failed")) setRetry(null);
       } else {
         resetDraft();
-        setRoute("local");
-        setCap("0");
+        setRoute(start.current.scope);
+        setCap(start.current.cap);
         setAdaptive(false);
       }
     } catch (e) {
@@ -415,6 +422,7 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
         </div>
         <section className="task-routing" aria-label="Task routing and budget">
           <label>Model routing<select value={route} disabled={busy || pending} onChange={e => {
+            routeTouched.current = true;
             setRoute(e.target.value as Route);
             setAllowCloudFiles(false);
           }}>
@@ -423,7 +431,7 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
           <p className="task-route-note"><ShieldCheck size={16} aria-hidden="true" />{ROUTES[route].data}</p>
           {route === "demo" && !!files.length && <p className="small-copy">Remove selected files or choose a model route.</p>}
           {usesPaid && <label>USD cap<input type="number" min="0.000001" step="0.000001" required value={cap}
-            disabled={busy || pending} onChange={e => setCap(e.target.value)} /></label>}
+            disabled={busy || pending} onChange={e => { routeTouched.current = true; setCap(e.target.value); }} /></label>}
           {cloudFiles && <label className="task-check">
             <input type="checkbox" checked={allowCloudFiles} disabled={busy || pending}
               onChange={e => setAllowCloudFiles(e.target.checked)} />

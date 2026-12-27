@@ -1,0 +1,30 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const cloud = { id: "cl:a", provider: "cl", provider_model_id: "cloud-a", tier: "medium", enabled: true, synthetic: false, local: false,
+  context_limit: 8192, output_limit: 1024, input_micro_usd_per_1k: 4000, output_micro_usd_per_1k: 20000 };
+const local = { ...cloud, id: "loc:a", provider: "loc", provider_model_id: "local-a", local: true, input_micro_usd_per_1k: 0, output_micro_usd_per_1k: 0 };
+const free = { ...cloud, input_micro_usd_per_1k: 0, output_micro_usd_per_1k: 0 };
+
+async function connect(page: Page, models: unknown[], limited = true) {
+  await page.route("**/api/v1/models", route => route.fulfill({ json: { models } }));
+  await page.route("**/api/v1/allowance", route => route.fulfill({ json: { configured: limited, day: null, uncertain_turns: [], wrap_up_fraction: 0,
+    month: limited ? { kind: "month", cap_micro_usd: 5_000_000, held_micro_usd: 0, spent_micro_usd: 0, uncertain_micro_usd: 0, in_flight_micro_usd: 0, remaining_micro_usd: 5_000_000 } : null } }));
+}
+
+for (const [name, models, scope] of [["only a paid cloud model", [cloud], "cloud_and_local"], ["only a free cloud model", [free], "zero_price"],
+  ["a local and a cloud model", [local, cloud], "local"]] as const) {
+  test(`chat and tasks start on a connected model with ${name}`, async ({ page }) => {
+    await connect(page, [...models]);
+    await page.goto("/chat");
+    await expect(page.getByRole("combobox", { name: "Where to run" })).toHaveValue(scope);
+    await page.goto("/playground");
+    await expect(page.getByLabel("Model routing")).toHaveValue(scope);
+    if (scope === "cloud_and_local") await expect(page.getByLabel("USD cap")).toHaveValue("0.10");
+  });
+}
+
+test("no paid cap is suggested without a monthly limit", async ({ page }) => {
+  await connect(page, [cloud], false);
+  await page.goto("/chat");
+  await expect(page.getByRole("spinbutton", { name: "USD cap per turn" })).toHaveValue("0");
+});

@@ -365,3 +365,13 @@
 - The workflow proxy's refusal now names the limit that refused: tokens, dollars or time. Before, a dollar refusal was explained with token numbers, and could also be reported as a hold that settling would not cure. The body adds `remaining_micro_usd`, `requested_micro_usd` and `max_micro_usd`. Which calls are refused did not change.
 - Verification: 707 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 50 managed browser tests, Ruff, typecheck and the production build passed on Linux.
 - Exact next task: owner reviews the pull request, enters the cache-write price of each saved cloud model, and tries the version on macOS.
+
+## 2026-12-27 — CF-181 cloud connections from key to answer
+
+- Owner asked to connect the APIs so that the product works. Followed the browser flow from pasting a key to the first answer. Work is on `claude/project-thread-aigtm5` from `main` at 6def9d4. No paid call and no real key.
+- Found: with only a cloud provider connected, Chat stayed in demo mode and Tasks on the local route, so a new key gave no real answer. Anthropic lists 20 models and Gemini 50 per page unless asked for more, and the limits of Anthropic and Groq models were not read. Gemini 3 and later refuse a second tool request without the signature of each call; the adapter dropped it, sent the call ID as the function name and reused IDs between turns.
+- A route that includes paid models is now selected without a click when nothing else is connected. The route, the data notice and the cap stay visible beside Send. The cap starts at 0.10 USD only if a monthly limit is set; otherwise the owner must enter one.
+- Gemini signatures are kept in memory only. After a restart, or beyond 2,048 calls, Google's documented stand-in value is sent. Signatures are not part of the token bound of a hold.
+- Sources read on 2026-12-27: Anthropic List Models, Gemini `models.list` and thought signatures (stored copies of 2026-11-02), Groq API reference.
+- Verification: 714 Python tests passed and 15 skipped; Ruff, typecheck and the production build passed. Browser tests: 49 of 54 passed in the full run, and the other 5 passed after corrections to the tests themselves. The real Anthropic and Gemini hosts refused an invalid key with the expected message. A simulated Anthropic answered through the real API and dashboard, with its cost recorded. OpenAI, OpenRouter, Groq and NVIDIA were not reachable from this machine.
+- Exact next task: owner connects a real key and sends one capped message; then CF-182.

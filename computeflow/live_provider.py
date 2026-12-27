@@ -13,6 +13,7 @@ import math
 import os
 import re
 import weakref
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -20,6 +21,7 @@ from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 from sqlalchemy.orm import Session
@@ -797,8 +799,8 @@ async def _generate_anthropic(
         ]
         if tool_choice == "required":
             payload["tool_choice"] = {"type": "any"}
-        elif tool_choice == "auto":
-            payload["tool_choice"] = {"type": "auto"}
+        elif tool_choice in ("auto", "none"):
+            payload["tool_choice"] = {"type": tool_choice}
     call = current_call_options()
     if call.temperature is not None:
         payload["temperature"] = call.temperature
@@ -1017,6 +1019,32 @@ async def _generate_anthropic(
         return ProviderObservation(None, usage, "error", "provider_response_or_transport_error")
 
 
+# Gemini 3 and later refuse the next request unless each function call comes back with the
+# signature it was sent with. OpenAI-style tool calls have no field for it, so it is kept here
+# under the call's ID. After a restart, Google's documented stand-in value is sent instead.
+# https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures
+GEMINI_SIGNATURE_UNKNOWN = "skip_thought_signature_validator"
+_MAX_GEMINI_SIGNATURES = 2_048
+_gemini_signatures: OrderedDict[str, str] = OrderedDict()
+
+
+def _gemini_tool_call(part: dict[str, Any], key: str) -> ToolCall:
+    """A function call with an ID that stays unique across the turns of a conversation."""
+    call = part["functionCall"]
+    call_id = f"gem_call_{uuid4().hex}"
+    signature = part.get("thoughtSignature")
+    # A parallel call without a signature is normal, and it must go back without one too.
+    _gemini_signatures[call_id] = signature if isinstance(signature, str) else ""
+    while len(_gemini_signatures) > _MAX_GEMINI_SIGNATURES:
+        _gemini_signatures.popitem(last=False)
+    return ToolCall(
+        id=call_id,
+        function=ToolFunctionCall(
+            name=str(call["name"]), arguments=_redact(json.dumps(call.get("args") or {}), key)
+        ),
+    )
+
+
 async def _generate_gemini(
     config: dict[str, Any],
     key: str,
@@ -1035,26 +1063,29 @@ async def _generate_gemini(
 ) -> ProviderObservation:
     system_parts: list[dict[str, str]] = []
     contents: list[dict[str, Any]] = []
+    tool_names: dict[str, str] = {}
+    answering_tools = False
     source = messages if messages is not None else [ChatMessage(role="user", content=prompt)]
     for msg in source:
         if msg.role == "system":
             system_parts.append({"text": message_text(msg)})
             continue
         if msg.role == "tool":
-            contents.append(
-                {
-                    "role": "user",
-                    "parts": [
-                        {
-                            "functionResponse": {
-                                "name": msg.tool_call_id or "tool",
-                                "response": {"content": message_text(msg)},
-                            }
-                        }
-                    ],
+            call_id = msg.tool_call_id or "tool"
+            result = {
+                "functionResponse": {
+                    "name": tool_names.get(call_id, call_id),
+                    "response": {"content": message_text(msg)},
                 }
-            )
+            }
+            # Gemini expects the results of parallel calls together in one turn.
+            if answering_tools:
+                contents[-1]["parts"].append(result)
+            else:
+                contents.append({"role": "user", "parts": [result]})
+            answering_tools = True
             continue
+        answering_tools = False
         role = "model" if msg.role == "assistant" else "user"
         parts: list[dict[str, Any]] = []
         if isinstance(msg.content, str):
@@ -1071,12 +1102,18 @@ async def _generate_gemini(
                     else:
                         parts.append({"fileData": {"mimeType": "image/png", "fileUri": p.image_url.url}})
         if msg.tool_calls:
-            for tc in msg.tool_calls:
+            for position, tc in enumerate(msg.tool_calls):
+                tool_names[tc.id] = tc.function.name
                 try:
                     fn_args = json.loads(tc.function.arguments or "{}")
                 except ValueError:
                     fn_args = {"raw": tc.function.arguments}
-                parts.append({"functionCall": {"name": tc.function.name, "args": fn_args}})
+                part = {"functionCall": {"name": tc.function.name, "args": fn_args}}
+                # Only the first call of a step must carry a signature.
+                unknown = "" if position else GEMINI_SIGNATURE_UNKNOWN
+                if signature := _gemini_signatures.get(tc.id, unknown):
+                    part["thoughtSignature"] = signature
+                parts.append(part)
         contents.append({"role": role, "parts": parts})
 
     payload: dict[str, Any] = {
@@ -1185,19 +1222,11 @@ async def _generate_gemini(
                                     preempt_now = True
                                     break
                             elif isinstance(p.get("functionCall"), dict):
-                                fc = p["functionCall"]
-                                args_json = _redact(json.dumps(fc.get("args") or {}), key)
-                                tool_calls.append(
-                                    ToolCall(
-                                        id=f"gem_call_{len(tool_calls)}",
-                                        function=ToolFunctionCall(
-                                            name=str(fc["name"]),
-                                            arguments=args_json,
-                                        ),
-                                    )
-                                )
+                                tool_call = _gemini_tool_call(p, key)
+                                tool_calls.append(tool_call)
                                 if guard is not None and guard.observe(
-                                    tool_args_piece=str(fc["name"]) + args_json,
+                                    tool_args_piece=tool_call.function.name
+                                    + tool_call.function.arguments,
                                     reported_output_tokens=usage.output_tokens if usage else None,
                                 ):
                                     preempt_now = True
@@ -1268,16 +1297,7 @@ async def _generate_gemini(
             if isinstance(p.get("text"), str):
                 text_parts.append(_redact(p["text"], key))
             elif isinstance(p.get("functionCall"), dict):
-                fc = p["functionCall"]
-                tool_calls.append(
-                    ToolCall(
-                        id=f"gem_call_{len(tool_calls)}",
-                        function=ToolFunctionCall(
-                            name=str(fc["name"]),
-                            arguments=_redact(json.dumps(fc.get("args") or {}), key),
-                        ),
-                    )
-                )
+                tool_calls.append(_gemini_tool_call(p, key))
         if tool_calls:
             finish = "tool_calls"
         elif raw_finish == "MAX_TOKENS":
@@ -1678,13 +1698,34 @@ def _advertised_model(item: dict) -> dict:
         return format(price, "f").rstrip("0").rstrip(".") if price else "0"
 
     return {
-        "context_limit": limit(item.get("context_length")) or limit(item.get("inputTokenLimit")),
+        # OpenRouter, Gemini, Anthropic and Groq each use their own names for the same two limits.
+        "context_limit": limit(item.get("context_length"))
+        or limit(item.get("inputTokenLimit"))
+        or limit(item.get("max_input_tokens"))
+        or limit(item.get("context_window")),
         "output_limit": limit(top.get("max_completion_tokens"))
-        or limit(item.get("outputTokenLimit")),
+        or limit(item.get("outputTokenLimit"))
+        or limit(item.get("max_tokens"))
+        or limit(item.get("max_completion_tokens")),
         "input_usd_per_million": usd_per_million(pricing.get("prompt")),
         "output_usd_per_million": usd_per_million(pricing.get("completion")),
         "cache_write_usd_per_million": usd_per_million(pricing.get("input_cache_write")),
     }
+
+
+# Without these, Anthropic lists 20 models and Gemini 50, and the rest are silently missing.
+_FULL_LIST = {"anthropic": {"limit": "1000"}, "gemini": {"pageSize": "1000"}}
+_OTHER_ENDPOINT = re.compile(
+    r"whisper|(?:^|[/_-])tts(?:[-_]|$)|dall-e|moderation|transcribe|realtime", re.IGNORECASE
+)
+
+
+def _answers_messages(item: dict, model_id: str) -> bool:
+    """False for listed models that a chat request cannot use, such as speech or embeddings."""
+    methods = item.get("supportedGenerationMethods")
+    if isinstance(methods, list) and "generateContent" not in methods:
+        return False
+    return not (is_embedding_model(model_id) or _OTHER_ENDPOINT.search(model_id))
 
 
 async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str, list[dict]]:
@@ -1700,7 +1741,9 @@ async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str
     try:
         async with (
             make_client() as client,
-            client.stream("GET", base_url + "/models", headers=headers) as response,
+            client.stream(
+                "GET", base_url + "/models", headers=headers, params=_FULL_LIST.get(kind)
+            ) as response,
         ):
             # Gemini answers 400 to a key that it does not know.
             if response.status_code == 401 or (kind == "gemini" and response.status_code == 400):
@@ -1719,7 +1762,11 @@ async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str
                     if not isinstance(items, list):
                         raise ValueError
                     models = [
-                        {"id": item["name"].removeprefix("models/"), **_advertised_model(item)}
+                        {
+                            "id": item["name"].removeprefix("models/"),
+                            "answers": _answers_messages(item, item["name"]),
+                            **_advertised_model(item),
+                        }
                         for item in items
                         if isinstance(item, dict)
                         and isinstance(item.get("name"), str)
@@ -1730,7 +1777,11 @@ async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str
                     if not isinstance(items, list):
                         raise ValueError
                     models = [
-                        {"id": item["id"], **_advertised_model(item)}
+                        {
+                            "id": item["id"],
+                            "answers": _answers_messages(item, item["id"]),
+                            **_advertised_model(item),
+                        }
                         for item in items
                         if isinstance(item, dict)
                         and isinstance(item.get("id"), str)
@@ -1747,7 +1798,12 @@ async def preview_provider_models(kind: str, api_key: str) -> dict:
     status, models = await _fetch_model_metadata(
         kind, validate_endpoint(PRESETS[kind], kind=kind), api_key
     )
-    return {"health": status, "models": models, "inference_tested": False}
+    usable = [
+        {name: value for name, value in model.items() if name != "answers"}
+        for model in models
+        if model["answers"]
+    ]
+    return {"health": status, "models": usable, "inference_tested": False}
 
 
 async def check_connection(store: Store, connection_id: str) -> dict:
