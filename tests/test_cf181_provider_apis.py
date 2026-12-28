@@ -53,6 +53,17 @@ def test_models_that_cannot_answer_are_not_offered(monkeypatch):
     assert [m["id"] for m in models] == ["chat"]
 
 
+def test_public_openrouter_list_does_not_hide_a_wrong_key(monkeypatch):
+    def handler(request):
+        if request.url.path.endswith("/key"):
+            return httpx.Response(401, json={})
+        return httpx.Response(200, json={"data": [{"id": "a/b"}]})
+
+    respond(monkeypatch, handler)
+    result = asyncio.run(live_provider.preview_provider_models("openrouter", "key"))
+    assert result["health"] == "credential_rejected" and result["models"] == []
+
+
 def gemini(messages: list[dict]):
     store = Store()
     model = next(iter(catalog(store, "live")), None)

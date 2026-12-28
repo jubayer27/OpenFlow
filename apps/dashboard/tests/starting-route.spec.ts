@@ -28,3 +28,13 @@ test("no paid cap is suggested without a monthly limit", async ({ page }) => {
   await page.goto("/chat");
   await expect(page.getByRole("spinbutton", { name: "USD cap per turn" })).toHaveValue("0");
 });
+
+test("NVIDIA setup says that the key was not checked", async ({ page }) => {
+  await page.route("**/api/v1/providers/preview", route => route.fulfill({ json: { health: "metadata_accessible", inference_tested: false,
+    models: [{ id: "nvidia/a", context_limit: null, output_limit: null, input_usd_per_million: null, output_usd_per_million: null }] } }));
+  await page.goto("/providers");
+  await page.getByRole("button", { name: "NVIDIA NIM", exact: true }).click();
+  await page.getByLabel("NVIDIA NIM API key").fill("test-only-ui-secret");
+  await page.getByRole("button", { name: "Find models" }).click();
+  await expect(page.getByText("NVIDIA lists its models without checking the key.", { exact: false })).toBeVisible();
+});

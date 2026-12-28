@@ -271,7 +271,7 @@ def test_metadata_check_makes_no_completion_call(isolated, monkeypatch):
     connection = create_connection(store, ConnectionCreate.model_validate(connection_config()))
 
     def handler(request):
-        assert request.method == "GET" and request.url.path.endswith("/models")
+        assert request.method == "GET" and request.url.path.endswith(("/models", "/key"))
         return httpx.Response(200, json={"data": [{"id": "example-model"}]})
 
     fake_client(monkeypatch, handler)

@@ -105,6 +105,9 @@ export const KEY_PROBLEMS: Record<string, string> = {
   credential_forbidden: "knows this key, but the key has no permission to list models. Check its permissions and project on the provider's site.",
 };
 
+/** NVIDIA shows its model list to anyone, so finding models says nothing about the key. */
+export const KEY_UNCHECKED = "NVIDIA lists its models without checking the key. Your first message will show whether the key works.";
+
 /** Key first, then a model from the provider's own list, then the limits and prices used for budgets. */
 export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<void> }) {
   const [kind, setKind] = useState("");
@@ -163,6 +166,7 @@ export function CloudSetup({ onSaved }: { onSaved: (name: string) => Promise<voi
       <label>{provider.name} API key<input ref={key} type="password" autoComplete="off" required maxLength={4096}
         onChange={() => { if (models) setModels(null); }} /></label>
       <p className="small-copy">The key is encrypted on this computer. <a className="text-link" href={provider.keys} target="_blank" rel="noreferrer">Get a key <ArrowUpRight size={12} /></a></p>
+      {models && kind === "nvidia" && <p className="small-copy">{KEY_UNCHECKED}</p>}
       {models && <><label>Model<input required list="setup-model-ids" placeholder="Type to search" value={form.id} onChange={e => pick(e.target.value)} /></label>
         <datalist id="setup-model-ids">{models.map(m => <option key={m.id} value={m.id} />)}</datalist>
         {form.id && !models.some(m => m.id === form.id) && <p className="small-copy">Choose one of the {models.length} models this key can use.</p>}

@@ -1720,12 +1720,41 @@ _OTHER_ENDPOINT = re.compile(
 )
 
 
+# Room for a provider that lists more; OpenRouter had 491 models on 2026-12-28.
+MAX_LISTED_MODELS = 2_000
+MAX_MODEL_LIST_BYTES = 8_000_000
+
+
+def _key_problem(kind: str, status_code: int) -> str | None:
+    # Gemini answers 400 to a key that it does not know.
+    if status_code == 401 or (kind == "gemini" and status_code == 400):
+        return "credential_rejected"
+    return "credential_forbidden" if status_code == 403 else None
+
+
 def _answers_messages(item: dict, model_id: str) -> bool:
     """False for listed models that a chat request cannot use, such as speech or embeddings."""
     methods = item.get("supportedGenerationMethods")
     if isinstance(methods, list) and "generateContent" not in methods:
         return False
     return not (is_embedding_model(model_id) or _OTHER_ENDPOINT.search(model_id))
+
+
+@asynccontextmanager
+async def _model_list_response(
+    client: httpx.AsyncClient, kind: str, base_url: str, headers: dict[str, str]
+):
+    """The model list, or the refusal of a key that the list itself would not have checked."""
+    if kind == "openrouter":
+        # Its model list is public, so a wrong key would look accepted until the first message.
+        async with client.stream("GET", base_url + "/key", headers=headers) as response:
+            if _key_problem(kind, response.status_code):
+                yield response
+                return
+    async with client.stream(
+        "GET", base_url + "/models", headers=headers, params=_FULL_LIST.get(kind)
+    ) as response:
+        yield response
 
 
 async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str, list[dict]]:
@@ -1741,20 +1770,15 @@ async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str
     try:
         async with (
             make_client() as client,
-            client.stream(
-                "GET", base_url + "/models", headers=headers, params=_FULL_LIST.get(kind)
-            ) as response,
+            _model_list_response(client, kind, base_url, headers) as response,
         ):
-            # Gemini answers 400 to a key that it does not know.
-            if response.status_code == 401 or (kind == "gemini" and response.status_code == 400):
-                status = "credential_rejected"
-            elif response.status_code == 403:
-                status = "credential_forbidden"
+            if problem := _key_problem(kind, response.status_code):
+                status = problem
             elif response.status_code == 200:
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
                     body.extend(chunk)
-                    if len(body) > MAX_RESPONSE_BYTES:
+                    if len(body) > MAX_MODEL_LIST_BYTES:
                         raise ValueError
                 parsed = json.loads(body)
                 if kind == "gemini":
@@ -1771,7 +1795,7 @@ async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str
                         if isinstance(item, dict)
                         and isinstance(item.get("name"), str)
                         and key not in item["name"]
-                    ][:500]
+                    ][:MAX_LISTED_MODELS]
                 else:
                     items = parsed["data"]
                     if not isinstance(items, list):
@@ -1786,7 +1810,7 @@ async def _fetch_model_metadata(kind: str, base_url: str, key: str) -> tuple[str
                         if isinstance(item, dict)
                         and isinstance(item.get("id"), str)
                         and key not in item["id"]
-                    ][:500]
+                    ][:MAX_LISTED_MODELS]
                 status = "metadata_accessible"
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         status = "unreachable"

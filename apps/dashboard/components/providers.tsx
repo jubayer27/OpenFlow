@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, microPer1k, type Provider as ApiProvider } from "../lib/api";
-import { billsCacheWrites, CacheWritePrice, CloudSetup, FreeQuota, KEY_PROBLEMS, LocalSetup } from "./provider-setup";
+import { billsCacheWrites, CacheWritePrice, CloudSetup, FreeQuota, KEY_PROBLEMS, KEY_UNCHECKED, LocalSetup } from "./provider-setup";
 
 type Provider = { id: string; name: string; synthetic: boolean; local?: boolean; enabled?: boolean;
   health: string; credential_status: string; models: string[]; base_url?: string; kind?: string; stale_price_models?: string[]; missing_cache_write_price_models?: string[];
@@ -233,7 +233,7 @@ export default function ProviderConnections() {
         <button className="button secondary" disabled={busy || !provider.enabled} onClick={async () => {
           setBusy(true); setError(""); try { const result = await api<{ health: string; model_ids: string[] }>(`/v1/providers/${provider.id}/check`, {});
             setMetadata(previous => ({...previous,[provider.id]:result.model_ids}));
-            setNotice(result.health === "metadata_accessible" ? `Connected. ${result.model_ids.length} models are available. No message was sent.` : KEY_PROBLEMS[result.health] ? `${provider.name} ${KEY_PROBLEMS[result.health]}` : "Could not reach this provider. Check that it is running or that you are online."); await refresh();
+            setNotice(result.health === "metadata_accessible" ? provider.kind === "nvidia" ? `${result.model_ids.length} models are available. ${KEY_UNCHECKED}` : `Connected. ${result.model_ids.length} models are available. No message was sent.` : KEY_PROBLEMS[result.health] ? `${provider.name} ${KEY_PROBLEMS[result.health]}` : "Could not reach this provider. Check that it is running or that you are online."); await refresh();
           } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
         }}>Test connection</button>
         <button className="button secondary" disabled={busy} onClick={async () => {
