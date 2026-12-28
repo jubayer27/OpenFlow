@@ -365,3 +365,13 @@
 - The workflow proxy's refusal now names the limit that refused: tokens, dollars or time. Before, a dollar refusal was explained with token numbers, and could also be reported as a hold that settling would not cure. The body adds `remaining_micro_usd`, `requested_micro_usd` and `max_micro_usd`. Which calls are refused did not change.
 - Verification: 707 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 50 managed browser tests, Ruff, typecheck and the production build passed on Linux.
 - Exact next task: owner reviews the pull request, enters the cache-write price of each saved cloud model, and tries the version on macOS.
+
+## 2026-12-28 — CF-183 videos from a topic
+
+- Owner asked for a section that makes a complete video from a picked topic with an open video model. Work is on `claude/project-thread-jjzfuj` from `main` at 6def9d4. No paid or hosted call.
+- Added `computeflow/video/` and the Videos page. New dependencies: Pillow, NumPy, imageio-ffmpeg, kokoro-onnx (not on Intel Macs).
+- Tried on Linux without a graphics card: topic to finished file through the browser with the real Kokoro voice and a stand-in writing model that returned prepared text (21 s portrait video with a drawn face, logo, clip and music). ComfyUI 0.50.0 on the processor accepted all five job types; they stopped at the empty stand-in model files. A job without a model went through upload, queue, wait and download.
+- Not tried: the Wan 2.2 weights, a real language model writing a script or plan, macOS.
+- Faults found by the browser trial and fixed: photo thumbnails were missing, the file field showed twice, and an unreachable model was explained in internal words.
+- Verification: 741 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 52 managed browser tests, Ruff, typecheck and the production build passed on Linux.
+- Exact next task: run the Standard quality on a graphics card with one 30-second project, note time per clip and faults, then decide on Kandinsky 6.0 as a second engine.
