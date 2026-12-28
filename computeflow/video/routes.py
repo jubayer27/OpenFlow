@@ -1,11 +1,12 @@
 """HTTP routes of the Videos page."""
 
 import asyncio
+import concurrent.futures
 import os
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -13,6 +14,8 @@ from fastapi.responses import FileResponse
 from pydantic import Field
 
 from computeflow.video import script
+from computeflow.video.check import Checker, CheckUnavailable
+from computeflow.video.engine import Cancelled
 from computeflow.video.media import MediaError
 from computeflow.video.projects import (
     Brief,
@@ -28,8 +31,16 @@ from computeflow.video.script import UnreadableAnswer
 from computeflow.video.studio import MAX_UPLOAD_BYTES, MEDIA_SUFFIXES, Busy, VideoService, plan_key
 from computeflow.video.voice import VoiceError, voice_for
 
-# (prompt, output tokens, model, USD cap) -> the model's answer
-Ask = Callable[[str, int, str, Decimal], Awaitable[str]]
+
+class Answer(NamedTuple):
+    text: str
+    cost_usd: Decimal | None  # None when the provider did not report enough to know
+
+
+# (prompt, output tokens, model, USD cap, pictures) -> the model's answer
+Ask = Callable[..., Awaitable[Answer]]
+# model -> whether it runs on this computer; refuses a model that cannot see pictures
+Sees = Callable[[str], bool]
 # Room for models that think before they answer.
 THINKING_TOKENS = 2000
 
@@ -53,6 +64,20 @@ class ScenesInput(Strict):
     usd_cap: Decimal = Field(default=Decimal(0), ge=0, le=100)
     notes: str = Field(default="", max_length=1000)
     improve: bool = False
+
+
+class CheckInput(Writer):
+    """The model that looks at every new picture and clip. The cap covers all checks together."""
+
+
+class RenderInput(Strict):
+    check: CheckInput | None = None
+
+
+class AutoInput(ScenesInput):
+    """Everything from the script to the finished video, without a question in between."""
+
+    check: CheckInput | None = None
 
 
 class SettingsInput(Strict):
@@ -93,8 +118,68 @@ def view(project: Project) -> dict:
     return data
 
 
-def build_router(service: Callable[[], VideoService], ask: Ask) -> APIRouter:
+def build_router(service: Callable[[], VideoService], ask: Ask, sees: Sees) -> APIRouter:
     router = APIRouter(prefix="/v1")
+
+    async def new_script(project: Project, writer: Writer, notes: str) -> Project:
+        tokens = round(project.brief.seconds * script.WORDS_PER_SECOND * 3) + 200
+        prompt = script.script_prompt(project.brief, project.assets, project.script, notes)
+        answer = await ask(prompt, tokens + THINKING_TOKENS, writer.model, writer.usd_cap)
+        text = script.clean_script(answer.text)
+
+        def edit(current: Project) -> None:
+            current.script, current.script_source = text, "ai"
+
+        return service().store.change(project.id, edit, revision=project.revision)
+
+    async def new_plan(project: Project, body: ScenesInput) -> Project:
+        lines = script.split_script(project.script)
+        if not lines:
+            raise ValueError("Write or paste a script first")
+        review: list[str] = []
+        if body.model is None:
+            scenes = script.simple_scenes(project, lines)
+        else:
+            prompt = script.scenes_prompt(project, lines, body.notes, body.improve)
+            tokens = 160 * (len(lines) + script.MAX_ADDED) + 400 + THINKING_TOKENS
+            answer = await ask(prompt, tokens, body.model, body.usd_cap)
+            scenes, review = script.read_scenes(answer.text, project, lines, body.improve)
+
+        def edit(current: Project) -> None:
+            current.scenes, current.review = scenes, review
+
+        return service().store.change(project.id, edit, revision=project.revision)
+
+    def build_checker(check: CheckInput | None) -> Checker | None:
+        if check is None:
+            return None
+        local = sees(check.model)
+        loop = asyncio.get_running_loop()
+        left = check.usd_cap
+
+        def look(prompt: str, pictures: list[Path]) -> str:
+            """Runs in the render thread, so it hands the question to the server's own loop."""
+            nonlocal left
+            if check.usd_cap and left <= 0:
+                raise CheckUnavailable("The spending limit for checks is used up.")
+            waiting = asyncio.run_coroutine_threadsafe(
+                ask(prompt, 400 + THINKING_TOKENS, check.model, left, pictures), loop
+            )
+            while True:
+                try:
+                    answer = waiting.result(0.5)
+                    break
+                except concurrent.futures.TimeoutError:
+                    if service().stopping:
+                        waiting.cancel()
+                        raise Cancelled from None
+                except HTTPException as error:
+                    raise CheckUnavailable(str(error.detail)) from error
+            # An unknown cost could be the whole limit.
+            left -= left if answer.cost_usd is None else answer.cost_usd
+            return answer.text
+
+        return Checker(look, check.model, local=local)
 
     @router.get("/video-tools")
     def tools() -> dict:
@@ -118,7 +203,7 @@ def build_router(service: Callable[[], VideoService], ask: Ask) -> APIRouter:
             answer = await ask(
                 script.topics_prompt(body.subject), 400 + THINKING_TOKENS, body.model, body.usd_cap
             )
-            return {"topics": script.read_topics(answer)}
+            return {"topics": script.read_topics(answer.text)}
 
     @router.get("/videos")
     def listing() -> dict:
@@ -148,36 +233,12 @@ def build_router(service: Callable[[], VideoService], ask: Ask) -> APIRouter:
     async def write_script(project_id: str, body: ScriptInput) -> dict:
         with refusals():
             project = service().store.get(project_id)
-            tokens = round(project.brief.seconds * script.WORDS_PER_SECOND * 3) + 200
-            prompt = script.script_prompt(project.brief, project.assets, project.script, body.notes)
-            answer = await ask(prompt, tokens + THINKING_TOKENS, body.model, body.usd_cap)
-            text = script.clean_script(answer)
-
-            def edit(current: Project) -> None:
-                current.script, current.script_source = text, "ai"
-
-            return view(service().store.change(project_id, edit, revision=project.revision))
+            return view(await new_script(project, body, body.notes))
 
     @router.post("/videos/{project_id}/scenes")
     async def plan_scenes(project_id: str, body: ScenesInput) -> dict:
         with refusals():
-            project = service().store.get(project_id)
-            lines = script.split_script(project.script)
-            if not lines:
-                raise ValueError("Write or paste a script first")
-            review: list[str] = []
-            if body.model is None:
-                scenes = script.simple_scenes(project, lines)
-            else:
-                prompt = script.scenes_prompt(project, lines, body.notes, body.improve)
-                tokens = 160 * (len(lines) + script.MAX_ADDED) + 400 + THINKING_TOKENS
-                answer = await ask(prompt, tokens, body.model, body.usd_cap)
-                scenes, review = script.read_scenes(answer, project, lines, body.improve)
-
-            def edit(current: Project) -> None:
-                current.scenes, current.review = scenes, review
-
-            return view(service().store.change(project_id, edit, revision=project.revision))
+            return view(await new_plan(service().store.get(project_id), body))
 
     @router.post("/videos/{project_id}/assets", status_code=201)
     async def upload(
@@ -227,9 +288,34 @@ def build_router(service: Callable[[], VideoService], ask: Ask) -> APIRouter:
             return _file(path, MEDIA_SUFFIXES[path.suffix])
 
     @router.post("/videos/{project_id}/render", status_code=202)
-    async def render(project_id: str) -> dict:
+    async def render(project_id: str, body: RenderInput | None = None) -> dict:
         with refusals():
-            return view(service().start(project_id))
+            return view(service().start(project_id, build_checker(body.check if body else None)))
+
+    @router.post("/videos/{project_id}/auto", status_code=202)
+    async def auto(project_id: str, body: AutoInput) -> dict:
+        """Script, scene plan, voice, pictures, clips, checks and the finished file in one go."""
+
+        async def prepare(report) -> None:
+            project = service().store.get(project_id)
+            if not project.script.strip():
+                report(0, "Writing the script")
+                project = await twice(lambda: new_script(project, body, body.notes))
+            report(0, "Reviewing the script and planning the scenes")
+            try:
+                await twice(lambda: new_plan(service().store.get(project_id), body))
+            except UnreadableAnswer:
+                # A weak model must not end the run: OpenFlow plans the scenes itself.
+                await new_plan(service().store.get(project_id), ScenesInput())
+                note = "The model gave no usable plan, so OpenFlow planned the scenes by itself."
+                service().store.change(project_id, lambda p: p.review.append(note))
+            await service().get_voice(project_id, report)
+
+        with refusals():
+            project = service().store.get(project_id)
+            if body.model is None and not project.script.strip():
+                raise ValueError("Paste a script, or choose a model that writes one")
+            return view(service().start(project_id, build_checker(body.check), prepare))
 
     @router.post("/videos/{project_id}/render/cancel")
     def cancel(project_id: str) -> dict:
@@ -249,6 +335,14 @@ def build_router(service: Callable[[], VideoService], ask: Ask) -> APIRouter:
             return _file(service().store.folder(project_id) / "poster.jpg", "image/jpeg")
 
     return router
+
+
+async def twice(step: Callable[[], Awaitable[Project]]) -> Project:
+    """Small models sometimes miss the requested format, and a second try often works."""
+    try:
+        return await step()
+    except UnreadableAnswer:
+        return await step()
 
 
 def _file(path: Path, kind: str) -> FileResponse:

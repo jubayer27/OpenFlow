@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Film, Lightbulb, Trash2 } from "lucide-react";
+import { Check, Clapperboard, Film, Lightbulb, Trash2, Upload } from "lucide-react";
 import { api, type Model } from "../lib/api";
-import { type Brief, type Edits, FORMATS, type Format, type Video, type VideoSummary } from "../lib/videos";
+import { type Brief, type Edits, FORMATS, type Format, guessRole, type Role, ROLES, rolesFor, sendFile, type Video, type VideoSummary } from "../lib/videos";
 import { FilesStep, ScriptStep } from "./video-script";
 import ScenesStep from "./video-scenes";
 import VideoStep from "./video-result";
@@ -13,25 +13,33 @@ import VideoStep from "./video-result";
 const LANGUAGES = ["English", "Spanish", "French", "Hindi", "Italian", "Portuguese", "Arabic", "Bengali", "German", "Malay"];
 const STEPS = ["Script", "Your files", "Scenes", "Video"];
 const WRITER_KEY = "openflow-video-writer";
+const CHECKER_KEY = "openflow-video-checker";
 
-export type Writer = { models: Model[]; model?: Model; setModel: (id: string) => void; cap: string; setCap: (cap: string) => void };
+export type Writer = { models: Model[]; model?: Model; setModel: (id: string) => void; cap: string; setCap: (cap: string) => void;
+  /** Models that can see, and the one that checks every new picture and clip. */
+  seers: Model[]; checker?: Model; setChecker: (id: string) => void; checkCap: string; setCheckCap: (cap: string) => void };
+const paid = (model?: Model) => !!model && !model.local && (model.input_micro_usd_per_1k > 0 || model.output_micro_usd_per_1k > 0);
 
 /** The language model that writes. Paid models need a limit for each step. */
 function useWriter(): Writer {
   const [models, setModels] = useState<Model[]>([]);
   const [chosen, setChosen] = useState("");
   const [cap, setCap] = useState("0.10");
+  const [checking, setChecking] = useState("");
+  const [checkCap, setCheckCap] = useState("0.25");
   useEffect(() => {
     void api<{ models: Model[] }>("/v1/models").then(result => {
       setModels(result.models.filter(m => m.enabled && !m.synthetic));
-      try { setChosen(localStorage.getItem(WRITER_KEY) || ""); } catch { /* The first model is used. */ }
+      try { setChosen(localStorage.getItem(WRITER_KEY) || ""); setChecking(localStorage.getItem(CHECKER_KEY) || ""); } catch { /* The first model is used. */ }
     }).catch(() => setModels([]));
   }, []);
   const model = models.find(m => m.id === chosen) || models.find(m => m.local) || models[0];
-  return { models, model, cap, setCap, setModel: id => {
-    setChosen(id);
-    try { localStorage.setItem(WRITER_KEY, id); } catch { /* Only this visit remembers it. */ }
-  } };
+  const seers = models.filter(m => m.supports_vision);
+  // A paid model never starts to check by itself.
+  const checker = checking === "none" ? undefined : seers.find(m => m.id === checking) || seers.find(m => m.local) || seers.find(m => !paid(m));
+  const keep = (key: string, id: string) => { try { localStorage.setItem(key, id); } catch { /* Only this visit remembers it. */ } };
+  return { models, model, cap, setCap, setModel: id => { setChosen(id); keep(WRITER_KEY, id); },
+    seers, checker, checkCap, setCheckCap, setChecker: id => { setChecking(id); keep(CHECKER_KEY, id); } };
 }
 
 export default function Videos({ id }: { id?: string }) {
@@ -62,7 +70,21 @@ export function WriterChoice({ writer }: { writer: Writer }) {
   </div>;
 }
 
-export const needsCap = ({ model }: Writer) => !!model && !model.local && (model.input_micro_usd_per_1k > 0 || model.output_micro_usd_per_1k > 0);
+export function CheckerChoice({ writer }: { writer: Writer }) {
+  if (!writer.seers.length) return <p className="small-copy">To check every AI picture and clip automatically, connect a model that can see, such as <code>qwen3-vl:8b</code> in Ollama.</p>;
+  return <div className="video-writer">
+    <label>Checks AI pictures and clips<select value={writer.checker?.id || "none"} onChange={e => writer.setChecker(e.target.value)}>
+      <option value="none">No automatic checks</option>
+      {writer.seers.map(m => <option key={m.id} value={m.id}>{m.provider_model_id || m.id}{m.local ? " (this computer)" : ""}</option>)}</select></label>
+    {writer.checker && !writer.checker.local && <p className="small-copy">This online model receives the new pictures, and your photo when a scene copies it.</p>}
+    {paid(writer.checker) && <label>Limit for all checks of one video, USD<input type="number" min="0.001" step="0.001" required value={writer.checkCap} onChange={e => writer.setCheckCap(e.target.value)} /></label>}
+  </div>;
+}
+
+export const needsCap = ({ model }: Writer) => paid(model);
+export const checkBody = (writer: Writer) => writer.checker ? { check: { model: writer.checker.id, usd_cap: paid(writer.checker) ? writer.checkCap || "0" : "0" } } : {};
+/** From the script to the finished video without a question in between. */
+export const autoBody = (writer: Writer) => ({ ...(writer.model ? writerBody(writer) : {}), ...checkBody(writer) });
 export const writerBody = (writer: Writer) => ({ model: writer.model?.id, usd_cap: needsCap(writer) ? writer.cap || "0" : "0" });
 
 function Start({ writer }: { writer: Writer }) {
@@ -70,6 +92,9 @@ function Start({ writer }: { writer: Writer }) {
   const [brief, setBrief] = useState<Brief>({ topic: "", audience: "", tone: "clear and friendly", seconds: 45, format: "portrait", language: "English" });
   const [topics, setTopics] = useState<string[]>([]);
   const [videos, setVideos] = useState<VideoSummary[] | null>(null);
+  const [script, setScript] = useState("");
+  const [files, setFiles] = useState<{ file: File; role: Role; note: string }[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState("");
@@ -81,11 +106,28 @@ function Start({ writer }: { writer: Writer }) {
     try { setTopics((await api<{ topics: string[] }>("/v1/video-tools/topics", { ...writerBody(writer), subject: brief.topic })).topics); }
     catch (e) { setError((e as Error).message); } finally { setBusy(""); }
   }
-  async function create(event: FormEvent) {
-    event.preventDefault(); setBusy("create"); setError("");
-    try { router.push(`/videos/${(await api<Video>("/v1/videos", brief)).id}`); }
-    catch (e) { setError((e as Error).message); setBusy(""); }
+  async function create(automatic: boolean) {
+    setBusy("Creating…"); setError("");
+    let id = "";
+    try {
+      let video = await api<Video>("/v1/videos", brief);
+      id = video.id;
+      if (script.trim()) video = await api<Video>(`/v1/videos/${id}`, { revision: video.revision, script }, "PATCH");
+      for (const { file, role, note } of files) {
+        try { video = await sendFile(id, file, percent => setBusy(`Adding ${file.name}, ${percent}%`), role); }
+        catch (e) { throw new Error(`${file.name}: ${(e as Error).message}`); }
+        const added = video.assets.at(-1);
+        if (note.trim() && added) await api(`/v1/videos/${id}/assets/${added.id}`, { note }, "PATCH");
+      }
+      if (automatic) await api(`/v1/videos/${id}/auto`, autoBody(writer));
+      router.push(`/videos/${id}`);
+    } catch (e) {
+      // Everything is still in the form, so a half-filled video is not kept.
+      if (id) await api(`/v1/videos/${id}/delete`, {}).catch(() => undefined);
+      setError((e as Error).message); setBusy("");
+    }
   }
+  const change = (index: number, changes: { role?: Role; note?: string }) => setFiles(list => list.map((item, i) => i === index ? { ...item, ...changes } : item));
   async function remove(id: string) {
     setError("");
     try { await api(`/v1/videos/${id}/delete`, {}); setRemoving(""); await refresh(); } catch (e) { setError((e as Error).message); }
@@ -93,16 +135,31 @@ function Start({ writer }: { writer: Writer }) {
 
   return <div className="video-page">
     {error && <p className="notice error" role="alert">{error}</p>}
-    <form className="card padded" onSubmit={create}>
+    <form className="card padded" onSubmit={(event: FormEvent) => { event.preventDefault(); void create(true); }}>
       <h2>New video</h2>
       <label>What is the video about?<textarea className="video-topic" maxLength={300} required value={brief.topic} placeholder="For example: why honeybees dance" onChange={e => setBrief({ ...brief, topic: e.target.value })} /></label>
       {writer.models.length > 0 && <button type="button" className="button secondary" disabled={!!busy || brief.topic.trim().length < 2} onClick={() => void suggest()}>
         <Lightbulb size={15} aria-hidden="true" />{busy === "topics" ? "Thinking of topics…" : "Suggest topics about this"}</button>}
       {topics.length > 0 && <ul className="video-topics" aria-label="Suggested topics">{topics.map(topic => <li key={topic}>
         <button type="button" aria-pressed={brief.topic === topic} onClick={() => setBrief({ ...brief, topic })}>{topic}</button></li>)}</ul>}
+      <label>Your script{writer.models.length > 0 ? " (optional)" : ""}<textarea maxLength={12000} required={!writer.models.length} value={script} placeholder={writer.models.length ? "Leave this empty and the model writes it" : "Paste the words that will be spoken"} onChange={e => setScript(e.target.value)} /></label>
+      <div className="video-start-files"><strong>Your files (optional)</strong>
+        <p className="small-copy">A face, logo, product pictures, clips or music. Only add people who agreed to be in this video.</p>
+        <button type="button" className="button secondary" disabled={!!busy} onClick={() => picker.current?.click()}><Upload size={15} aria-hidden="true" />Add files</button>
+        <input ref={picker} type="file" multiple hidden aria-label="Files for the video" accept="image/jpeg,image/png,image/webp,video/*,audio/*"
+          onChange={e => { const chosen = [...(e.target.files || [])]; e.target.value = ""; setFiles(list => [...list, ...chosen.map(file => ({ file, role: guessRole(file), note: "" }))]); }} />
+        {files.length > 0 && <ul aria-label="Added files">{files.map(({ file, role, note }, index) => <li key={`${file.name}-${index}`}>
+          <span>{file.name}</span>
+          <select aria-label={`What is ${file.name}?`} value={role} onChange={e => change(index, { role: e.target.value as Role })}>{rolesFor(file.type).map(r => <option key={r} value={r}>{ROLES[r]}</option>)}</select>
+          <input aria-label={`How to use ${file.name}`} maxLength={300} value={note} placeholder="How to use it (optional)" onChange={e => change(index, { note: e.target.value })} />
+          <button type="button" className="icon-button" aria-label={`Remove ${file.name}`} onClick={() => setFiles(list => list.filter((_, i) => i !== index))}><Trash2 size={16} /></button></li>)}</ul>}
+      </div>
       <BriefFields brief={brief} onChange={setBrief} />
       <WriterChoice writer={writer} />
-      <div className="button-row"><button className="button primary" disabled={!!busy}>{busy === "create" ? "Creating…" : "Continue to the script"} <ArrowRight size={15} aria-hidden="true" /></button></div>
+      <CheckerChoice writer={writer} />
+      <p className="small-copy">OpenFlow writes, plans, makes and checks the whole video by itself. The first video also downloads the voice, about 350 MB. You can change any scene afterwards.</p>
+      <div className="button-row"><button type="button" className="button secondary" disabled={!!busy || !brief.topic.trim()} onClick={() => void create(false)}>Go step by step</button>
+        <button className="button primary" disabled={!!busy}><Clapperboard size={15} aria-hidden="true" />{busy || "Make my video"}</button></div>
     </form>
     {videos && videos.length > 0 && <section className="card" aria-labelledby="videos-heading">
       <div className="card-heading"><h2 id="videos-heading">Your videos</h2></div>
@@ -188,15 +245,18 @@ function Studio({ id, writer }: { id: string; writer: Writer }) {
   const running = video?.job?.status === "running";
   useEffect(() => {
     if (!running) return;
-    const poll = setInterval(() => void api<Video>(`/v1/videos/${id}`).then(({ job, video: made }) =>
-      setVideo(current => current && { ...current, job, video: made })).catch(() => undefined), 1000);
+    const poll = setInterval(() => void api<Video>(`/v1/videos/${id}`).then(found => {
+      // An automatic run also writes the script and the scenes. Edits that are not saved yet stay.
+      if (timer.current || Object.keys(waiting.current).length) setVideo(current => current && { ...current, job: found.job, video: found.video });
+      else accept(found);
+    }).catch(() => undefined), 1000);
     return () => clearInterval(poll);
-  }, [running, id]);
+  }, [accept, running, id]);
 
   const go = (next: number) => { setStep(next); requestAnimationFrame(() => heading.current?.focus()); };
   if (!video) return error ? <><p className="notice error" role="alert">{error}</p><Link className="text-link" href="/videos">← All videos</Link></> : <p className="loading">Loading this video…</p>;
   const done = [!!video.script.trim(), video.assets.length > 0, video.scenes.length > 0, !!video.video];
-  const open = [true, true, !!video.script.trim() || video.scenes.length > 0, video.scenes.length > 0];
+  const open = [true, true, !!video.script.trim() || video.scenes.length > 0, video.scenes.length > 0 || !!video.job];
   const props: StepProps = { video, writer, busy, edit, act, accept, fail, go };
   return <div className="video-page">
     <div className="video-title"><Link className="text-link" href="/videos">← All videos</Link><h2>{video.brief.topic}</h2></div>

@@ -147,13 +147,22 @@ def still(path: Path, target: Path, at: float = 0.0, width: int | None = None) -
         raise MediaError("This file has no readable picture")
 
 
-def thumbnail(path: Path, target: Path) -> None:
+def thumbnail(path: Path, target: Path, size: int = 480) -> None:
     """A small copy of a picture, on white where it is transparent."""
     with Image.open(path) as opened:
-        opened.thumbnail((480, 480))
+        opened.thumbnail((size, size))
         picture = opened.convert("RGBA")
     base = Image.new("RGBA", picture.size, "white")
     Image.alpha_composite(base, picture).convert("RGB").save(target, quality=88)
+
+
+def strip(path: Path, target: Path) -> None:
+    """Four moments of a clip side by side, so that one look shows how it moves."""
+    seconds = max(0.2, probe(path).seconds)
+    ffmpeg([*source(path), "-vf", f"fps={4 / seconds:.5f},scale=-2:480,tile=4x1", "-frames:v", "1",
+            "-update", "1", target])
+    if not target.is_file():
+        raise MediaError("This clip has no readable picture")
 
 
 def last_frame(path: Path, target: Path) -> None:

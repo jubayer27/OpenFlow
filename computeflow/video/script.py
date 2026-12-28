@@ -4,6 +4,7 @@ The scene plan is built around numbered lines that OpenFlow cuts itself. The mod
 pictures and may add scenes, so a small local model cannot lose or change the owner's words.
 """
 
+import hashlib
 import json
 import re
 
@@ -22,6 +23,10 @@ _DENSE = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff]")
 
 class UnreadableAnswer(ValueError):
     """The model did not answer in the requested shape."""
+
+
+def fingerprint(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:24]
 
 
 def words(text: str) -> int:
@@ -145,7 +150,8 @@ def scenes_prompt(project: Project, lines: list[str], notes: str, improve: bool)
         "For each line choose a visual:",
         '- "asset": show one of the owner\'s files. Give its label in "asset".',
         '- "presenter": the owner speaks to the camera. Give the label of a person file.',
-        '- "generate": a new film clip made by a video model.',
+        ('- "generate": a new film clip made by a video model. When the owner\'s product or person must '
+        'be in it, give that picture\'s label in "asset".'),
         '- "card": a full-screen text card. Use it for a key number, a question or the closing.',
         "Use every file from the owner at least once, where it fits the words.",
         ('For "generate", "asset" and "presenter" write "prompt" in English, 25 to 60 words: subject, '
@@ -215,13 +221,17 @@ def _scene(item: dict, narration: str, labels: dict[str, Asset], *, added: bool 
         visual = "asset"
     heading = _text(item.get("heading"), 90)
     prompt = _text(item.get("prompt"), 1200)
+    # A new clip can be told to look like one of the owner's pictures.
+    like = visual == "generate" and asset is not None and asset.kind == "image"
+    if like and asset.role == "logo":
+        like = False  # models garble letters, so a logo is only ever placed on top
     if visual == "card" and not heading:
         heading = short(narration)
     return Scene(
         narration=narration,
         heading=heading,
         visual=visual,
-        asset_id=asset.id if asset and visual in ("asset", "presenter") else None,
+        asset_id=asset.id if asset and (like or visual in ("asset", "presenter")) else None,
         prompt=prompt or narration,
         added=added,
     )
@@ -234,13 +244,14 @@ def short(text: str, limit: int = 7) -> str:
 
 def _use_all_files(scenes: list[Scene], assets: list[Asset]) -> None:
     """Every picture and clip the owner added must appear, whatever the model chose."""
-    used = {scene.asset_id for scene in scenes}
+    used = {scene.asset_id for scene in scenes if scene.visual != "generate"}
     waiting = [
         a for a in assets if a.kind != "audio" and a.role != "logo" and a.id not in used
     ]
     # The owner's face opens the video; other files replace generated scenes from the front.
     waiting.sort(key=lambda a: a.role != "person")
-    free = [s for s in scenes if s.asset_id is None and s.visual == "generate"]
+    free = [s for s in scenes if s.visual == "generate"]
+    free.sort(key=lambda s: s.asset_id is not None)
     free += [s for s in scenes if s.asset_id is None and s.visual == "card" and s.narration]
     for asset in waiting[: len(free)]:
         person = asset.role == "person" and asset.kind == "image"

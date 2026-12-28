@@ -9,7 +9,7 @@ export type Style = { accent: string; look: string; voice: string; captions: boo
   transition: "fade" | "slide" | "cut"; music_volume: number };
 export type Job = { status: "running" | "done" | "failed" | "cancelled"; percent: number; message: string };
 export type Result = { id: string; created_at: string; seconds: number; width: number; height: number; bytes: number; current: boolean;
-  checks: { ok: boolean; text: string }[]; scenes: { id: string; start: number; seconds: number; how: string }[] };
+  checks: { ok: boolean; text: string }[]; scenes: { id: string; start: number; seconds: number; how: string; tries?: number }[] };
 export type Video = { id: string; revision: number; brief: Brief; script: string; script_source: "none" | "ai" | "user"; review: string[];
   assets: Asset[]; scenes: Scene[]; style: Style; job: Job | null; video: Result | null };
 export type Edits = Partial<Pick<Video, "brief" | "script" | "scenes" | "style">>;
@@ -18,7 +18,7 @@ export type Ability = { ready: boolean; missing: { folder: string; file: string;
 export type Tools = {
   engine_url: string; quality: "standard" | "high";
   engine: { connected: boolean; this_computer: boolean; version?: string; device?: string; memory_gb?: number;
-    abilities: Partial<Record<"standard" | "high" | "speech", Ability>> };
+    abilities: Partial<Record<"standard" | "high" | "picture" | "speech", Ability>> };
   voice: { supported: boolean; installed: boolean; download_mb: number; job: { status: "running" | "failed"; percent: number; message: string } | null };
   voices: { id: string; name: string; language: string }[];
 };
@@ -28,6 +28,10 @@ export const ROLES: Record<Role, string> = { person: "Me or another person", log
 export const FORMATS: Record<Format, string> = { portrait: "Portrait, for Shorts, Reels and TikTok",
   landscape: "Landscape, for YouTube", square: "Square, for feeds" };
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+/** The roles that fit a file. A film cannot be a logo, and a picture cannot be music. */
+export const rolesFor = (kind: string) => (Object.keys(ROLES) as Role[]).filter(role => kind.startsWith("audio") ? role === "music"
+  : kind.startsWith("video") ? !["logo", "music"].includes(role) : !["footage", "music"].includes(role));
 
 /** A first guess from the file itself. The owner can change it on the next line. */
 export function guessRole(file: File): Role {
@@ -39,10 +43,10 @@ export function guessRole(file: File): Role {
 }
 
 /** Send one file and report how much of it has arrived. `fetch` cannot report upload progress. */
-export function sendFile(id: string, file: File, onProgress: (percent: number) => void): Promise<Video> {
+export function sendFile(id: string, file: File, onProgress: (percent: number) => void, role = guessRole(file)): Promise<Video> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("POST", `/api/v1/videos/${id}/assets?name=${encodeURIComponent(file.name)}&role=${guessRole(file)}`);
+    request.open("POST", `/api/v1/videos/${id}/assets?name=${encodeURIComponent(file.name)}&role=${role}`);
     request.upload.onprogress = event => { if (event.lengthComputable) onProgress(Math.round(100 * event.loaded / event.total)); };
     request.onerror = () => reject(new Error("The file could not be sent. Check that OpenFlow is running."));
     request.onload = () => {

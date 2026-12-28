@@ -5,6 +5,7 @@ import json
 import re
 import threading
 import time
+from io import BytesIO
 from types import SimpleNamespace
 
 import httpx
@@ -136,6 +137,8 @@ class FakeComfy:
             folder = path.rsplit("/", 1)[1]
             files = {f for items in engine.NEEDS.values() for d, f in items if d == folder}
             return httpx.Response(200, json=sorted(files - set(self.missing)))
+        if path == "/api/free":
+            return httpx.Response(200)
         if path == "/api/upload/image":
             name = re.search(rb'filename="([^"]+)"', request.read())[1].decode()
             self.uploads.append(name)
@@ -144,12 +147,24 @@ class FakeComfy:
             self.graphs.append(json.loads(request.read())["prompt"])
             return httpx.Response(200, json={"prompt_id": "job"})
         if path == "/api/history/job":
+            drawn = self.graphs[-1].get("save", {}).get("class_type") == "SaveImage"
+            name = "picture.png" if drawn else "clip.mp4"
             record = self.history or {"status": {"status_str": "success"}, "outputs": {
-                "save": {"images": [{"filename": "clip.mp4", "type": "output"}]}}}
+                "save": {"images": [{"filename": name, "type": "output"}]}}}
             return httpx.Response(200, json={} if record == "waiting" else {"job": record})
         if path == "/api/view":
+            if request.url.params["filename"] == "picture.png":
+                data = BytesIO()
+                Image.new("RGB", (270, 480), (40, 90, 140)).save(data, "PNG")
+                return httpx.Response(200, content=data.getvalue())
             return httpx.Response(200, content=self.clip.read_bytes())
+
         return httpx.Response(200, json={})
+
+    def made(self, kind):
+        """The graphs that made pictures or clips."""
+        node = {"pictures": "SaveImage", "clips": "SaveVideo"}[kind]
+        return [g for g in self.graphs if g["save"]["class_type"] == node]
 
 
 @pytest.fixture
@@ -297,19 +312,21 @@ def test_removing_a_file_releases_its_scene(client, picture):
 # --- writing with a model -------------------------------------------------------------------
 
 
-def connect_model(client, monkeypatch, answers, kind="ollama", price=0):
+def connect_model(client, monkeypatch, answers, kind="ollama", price=0, *, vision=False):
     config = connection_config(kind)
     config["models"][0].update(
         input_micro_usd_per_1k=price, output_micro_usd_per_1k=price,
         cache_write_micro_usd_per_1k=price, output_limit=8192, context_limit=32768,
+        supports_vision=vision, **({"max_tokens_per_image": 500} if vision else {}),
     )
     assert client.post("/v1/providers", json=config).status_code == 201
     prompts = []
 
     async def generate(_store, _model, prompt, _cap, **kwargs):
         prompts.append("\n".join(message_text(m) for m in kwargs["messages"]) or prompt)
+        answer = answers(prompts[-1]) if callable(answers) else answers[len(prompts) - 1]
         return ProviderObservation(
-            answers[len(prompts) - 1], Usage(input_tokens=20, output_tokens=5), "stop"
+            answer, Usage(input_tokens=20, output_tokens=5), "stop"
         )
 
     monkeypatch.setattr("computeflow.live_provider.generate", generate)
@@ -383,13 +400,14 @@ def test_every_graph_only_links_to_its_own_nodes():
     graphs = [
         engine.standard_graph("p", size, 49, 1), engine.standard_graph("p", size, 49, 1, "a.png"),
         engine.high_graph("p", size, 49, 1), engine.high_graph("p", size, 49, 1, "a.png"),
+        engine.picture_graph("p", size, 1, []), engine.picture_graph("p", size, 1, ["a.png"]),
         engine.speech_graph("p", (480, 832), 3, 1, "a.png", "a.wav"),
         engine.speech_graph("p", (480, 832), 14, 1, "a.png", "a.wav"),
     ]
     for graph in graphs:
         links = [v for node in graph.values() for v in node["inputs"].values() if isinstance(v, list)]
         assert links and all(link[0] in graph for link in links)
-        assert sum(node["class_type"] == "SaveVideo" for node in graph.values()) == 1
+        assert sum(node["class_type"] in ("SaveVideo", "SaveImage") for node in graph.values()) == 1
     assert all((engine.clip_frames(q, s) - 1) % 4 == 0 for q in engine.CLIP for s in (0.5, 3, 60))
 
 
@@ -475,7 +493,7 @@ def test_render_without_a_video_engine_uses_files_and_text_cards(client, speech,
 
 
 def test_render_with_the_engine_makes_clips_once(client, speech, picture, comfy):
-    server = comfy()
+    server = comfy(missing=[engine.PICTURE_MODEL[1]])
     video = new_video(client)
     video = upload(client, video, picture, "person").json()
     video = plan(client, video).json()
@@ -496,7 +514,7 @@ def test_render_with_the_engine_makes_clips_once(client, speech, picture, comfy)
 
 
 def test_long_scene_continues_from_the_last_frame(client, comfy, monkeypatch):
-    server = comfy(missing=[engine.SPEECH_MODEL[1]])
+    server = comfy(missing=[engine.SPEECH_MODEL[1], engine.PICTURE_MODEL[1]])
     monkeypatch.setitem(engine.CLIP, "standard", (24, 33))
     video = new_video(client, "One two three four five six seven eight nine ten.")
     video = plan(client, video).json()
@@ -552,7 +570,8 @@ def test_render_can_be_stopped_and_nothing_else_changes_meanwhile(client, comfy,
     assert wipe.status_code == 409
     assert waiting.wait(20)
     assert client.post(f"{route}/render/cancel", json={}).status_code == 200
-    assert finished(client, video)["job"]["status"] == "cancelled"
+    job = finished(client, video)["job"]
+    assert job["status"] == "cancelled", job
     assert "/api/interrupt" in server.calls
     wipe = client.post("/v1/saved-data/delete", json={"confirm": "delete all saved content"})
     assert wipe.json()["videos"] == 1
@@ -586,3 +605,133 @@ def test_api_key_protects_videos(client, monkeypatch):
 
 def test_scene_text_becomes_one_line():
     assert Scene(narration=" a\n b ").narration == "a b"
+
+
+# --- automatic checks -----------------------------------------------------------------------
+
+
+def verdict(score, problem="", fix=""):
+    return json.dumps({"score": score, "problems": [problem] if problem else [], "fix": fix})
+
+
+def make_all(client, video, **body):
+    reply = client.post(f"/v1/videos/{video['id']}/auto", json=body)
+    assert reply.status_code == 202, reply.text
+    return finished(client, video)
+
+
+def test_one_request_goes_from_topic_to_a_checked_video(client, speech, picture, comfy, monkeypatch):
+    server = comfy()
+    looks = []
+
+    def answer(prompt):
+        if "spoken script" in prompt:
+            return SCRIPT
+        if "video editor" in prompt:
+            return json.dumps({"review": ["Good"], "scenes": [
+                {"n": 1, "visual": "presenter", "asset": "A1"},
+                {"n": 2, "visual": "generate", "asset": "A1", "prompt": "a hive"},
+                {"n": 3, "visual": "generate", "prompt": "a meadow"}]})
+        looks.append(prompt)
+        # The first picture of the hive is wrong; everything after it is right.
+        if "a hive" in prompt and "four moments" not in prompt and len(looks) == 1:
+            return verdict(3, "no hive visible", "A wooden hive stands in the center.")
+        return verdict(9)
+
+    model, _ = connect_model(client, monkeypatch, answer, vision=True)
+    monkeypatch.setattr(voice, "installed", lambda _folder: True)
+    video = new_video(client, "")
+    video = upload(client, video, picture, "person").json()
+    video = make_all(client, video, model=model, check={"model": model})
+    assert video["job"]["status"] == "done", video["job"]
+    assert (video["script"], video["script_source"], video["review"]) == (SCRIPT, "ai", ["Good"])
+    pictures = server.made("pictures")
+    assert len(pictures) == 3 and len(server.made("clips")) == 3
+    prompts = [g["positive"]["inputs"]["text"] for g in pictures]
+    assert "A wooden hive stands in the center." in prompts[2]
+    # The scene with the owner in it was drawn from their picture, and the meadow was not.
+    assert ["image0" in g for g in pictures] == [True, False, True]
+    assert all("start_image" in g["latent"]["inputs"] for g in server.made("clips")
+               if "latent" in g)
+    texts = [c["text"] for c in video["video"]["checks"] if c["ok"]]
+    assert "3 of 3 AI clips match their scene" in texts
+    assert [s["tries"] for s in video["video"]["scenes"]] == [1, 3, 2]
+    # A second render repeats neither pictures, clips nor checks.
+    before = len(looks), len(server.graphs)
+    client.post(f"/v1/videos/{video['id']}/render", json={"check": {"model": model}})
+    assert finished(client, video)["job"]["status"] == "done"
+    assert (len(looks), len(server.graphs)) == before
+
+
+def silent_plan(client, text="One short line."):
+    video = new_video(client, text)
+    video = plan(client, video).json()
+    return save(client, video, style={**video["style"], "voice": "none"})
+
+
+def checked_render(client, video, model, **check):
+    reply = client.post(
+        f"/v1/videos/{video['id']}/render", json={"check": {"model": model, **check}}
+    )
+    assert reply.status_code == 202, reply.text
+    return finished(client, video)
+
+
+def test_retries_end_and_the_best_attempt_is_kept(client, comfy, monkeypatch):
+    server = comfy()
+    scores = iter([2, 5, 4, 3, 6, 1])
+    model, _ = connect_model(
+        client, monkeypatch, lambda _p: verdict(next(scores), "wrong bee"), vision=True)
+    video = checked_render(client, silent_plan(client), model)
+    assert video["job"]["status"] == "done", video["job"]
+    assert (len(server.made("pictures")), len(server.made("clips"))) == (4, 2)
+    fault = next(c for c in video["video"]["checks"] if "still has a fault" in c["text"])
+    assert not fault["ok"] and "wrong bee" in fault["text"]
+    # The clip starts from the picture with the highest score, the second one.
+    kept = sorted(
+        (json.loads(p.read_text())["score"], p.name.split(".")[0])
+        for p in (get_videos().store.folder(video["id"]) / "work" / "notes").glob("*.json")
+    )
+    assert [score for score, _ in kept] == [1, 2, 3, 4, 5, 6]
+
+
+def test_a_failing_checker_never_stops_the_video(client, comfy, monkeypatch):
+    server = comfy()
+    model, prompts = connect_model(client, monkeypatch, lambda _p: "looks nice!", vision=True)
+    text = "One line here.\n\nSecond line here.\n\nThird line here."
+    video = checked_render(client, silent_plan(client, text), model)
+    assert video["job"]["status"] == "done", video["job"]
+    assert len(prompts) == 2 and len(server.graphs) == 6
+    assert any("3 AI clips could not be checked" in c["text"] for c in video["video"]["checks"])
+
+
+def test_checks_share_one_spending_limit(client, comfy, monkeypatch):
+    comfy()
+    model, prompts = connect_model(
+        client, monkeypatch, lambda _p: verdict(9), kind="openai", price=100, vision=True)
+    video = silent_plan(client, "One line here.\n\nSecond line here.")
+    route = f"/v1/videos/{video['id']}/render"
+    video = checked_render(client, video, model, usd_cap="0.000001")
+    assert video["job"]["status"] == "done" and prompts == []
+    assert any("could not be checked" in c["text"] for c in video["video"]["checks"])
+    blind, _ = connect_model(client, monkeypatch, [], kind="ollama")
+    models = client.get("/v1/models").json()["models"]
+    blind = next(m["id"] for m in models if m.get("local") and not m["synthetic"])
+    assert client.post(route, json={"check": {"model": blind}}).status_code == 422
+
+
+def test_auto_plans_by_itself_when_the_model_cannot(client, monkeypatch):
+    model, prompts = connect_model(client, monkeypatch, lambda _p: "no plan")
+    video = new_video(client, "One line here.")
+    video = save(client, video, style={**video["style"], "voice": "none"})
+    video = make_all(client, video, model=model)
+    assert video["job"]["status"] == "done", video["job"]
+    assert len(prompts) == 2 and "planned the scenes by itself" in video["review"][0]
+    empty = new_video(client, "")
+    assert client.post(f"/v1/videos/{empty['id']}/auto", json={}).status_code == 422
+
+
+def test_auto_reports_a_writing_failure(client, monkeypatch):
+    model, _ = connect_model(client, monkeypatch, lambda _p: "<think>hm</think>")
+    video = make_all(client, new_video(client, ""), model=model)
+    assert video["job"]["status"] == "failed" and "no script" in video["job"]["message"]

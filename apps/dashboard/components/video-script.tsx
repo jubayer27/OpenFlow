@@ -1,9 +1,9 @@
 "use client";
 
 import { type DragEvent, useRef, useState } from "react";
-import { ArrowRight, Film, Music, Trash2, Upload } from "lucide-react";
-import { type Asset, clock, type Role, ROLES, sendFile } from "../lib/videos";
-import { BriefFields, type StepProps, WriterChoice, writerBody } from "./videos";
+import { ArrowRight, Clapperboard, Film, Music, Trash2, Upload } from "lucide-react";
+import { type Asset, clock, type Role, ROLES, rolesFor, sendFile } from "../lib/videos";
+import { autoBody, BriefFields, CheckerChoice, type StepProps, WriterChoice, writerBody } from "./videos";
 
 export function ScriptStep({ video, writer, busy, edit, act, go }: StepProps) {
   const [notes, setNotes] = useState("");
@@ -36,7 +36,7 @@ export function Thumb({ id, asset }: { id: string; asset?: Asset }) {
   return <img src={`/api/v1/videos/${id}/assets/${asset.id}/file?small=true`} alt="" />;
 }
 
-export function FilesStep({ video, busy, act, accept, fail, go }: StepProps) {
+export function FilesStep({ video, writer, busy, act, accept, fail, go }: StepProps) {
   const picker = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState("");
   const [over, setOver] = useState(false);
@@ -71,7 +71,7 @@ export function FilesStep({ video, busy, act, accept, fail, go }: StepProps) {
       <Thumb id={video.id} asset={asset} />
       <div><strong>{asset.name}</strong><small>{asset.kind === "image" ? `${asset.width} × ${asset.height}` : clock(asset.seconds)}</small>
         <label>What is it?<select value={asset.role} disabled={!!busy || asset.kind === "audio"} onChange={e => void change(asset, { role: e.target.value as Role })}>
-          {Object.entries(ROLES).filter(([role]) => asset.kind === "audio" ? role === "music" : asset.kind === "video" ? !["logo", "music"].includes(role) : !["footage", "music"].includes(role)).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
+          {rolesFor(asset.kind).map(role => <option key={role} value={role}>{ROLES[role]}</option>)}</select></label>
         {asset.kind !== "audio" && <label>How should it be used? (optional)<input maxLength={300} defaultValue={asset.note} placeholder="For example: show it when I say the price"
           onBlur={e => { if (e.target.value !== asset.note) void change(asset, { note: e.target.value }); }} /></label>}
       </div>
@@ -79,5 +79,10 @@ export function FilesStep({ video, busy, act, accept, fail, go }: StepProps) {
     </li>)}</ul>}
     <div className="button-row"><button type="button" className="text-button" onClick={() => go(0)}>Back</button>
       <button type="button" className="button primary" disabled={!!sending || !!busy} onClick={() => go(2)}>{video.assets.length ? "Continue to the scenes" : "Continue without files"} <ArrowRight size={15} aria-hidden="true" /></button></div>
+    <section className="card padded"><h2>Or let OpenFlow finish it</h2>
+      <p className="small-copy">It plans every scene, makes and checks the clips, and gives you the finished video.{video.scenes.length ? " The scenes you have now are replaced." : ""}</p>
+      <CheckerChoice writer={writer} />
+      <button type="button" className="button secondary" disabled={!!sending || !!busy} onClick={async () => { if (await act("render", "/auto", autoBody(writer))) go(3); }}>
+        <Clapperboard size={15} aria-hidden="true" />Make the whole video</button></section>
   </>;
 }

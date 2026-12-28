@@ -50,6 +50,7 @@ function SceneCard({ scene, index, video, onChange, onMove, onRemove }: { scene:
   onChange: (changes: Partial<Scene>) => void; onMove: (by: number) => void; onRemove: () => void }) {
   const files = video.assets.filter(a => a.kind !== "audio");
   const faces = files.filter(a => a.kind === "image" && a.role === "person");
+  const looks = files.filter(a => a.kind === "image" && a.role !== "logo");
   const asset = files.find(a => a.id === scene.asset_id);
   const ownSound = scene.clip_sound && asset?.kind === "video" && asset.has_sound;
   function show(visual: Scene["visual"]) {
@@ -70,6 +71,8 @@ function SceneCard({ scene, index, video, onChange, onMove, onRemove }: { scene:
           {!asset && <option value="">Choose a file</option>}{(scene.visual === "presenter" ? faces : files).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
           : <label>Text on screen{scene.visual === "card" ? "" : " (optional)"}<input maxLength={90} value={scene.heading} onChange={e => onChange({ heading: e.target.value })} /></label>}
       </div>
+      {scene.visual === "generate" && looks.length > 0 && <label>Must look like (optional)<select value={scene.asset_id || ""} onChange={e => onChange({ asset_id: e.target.value || null })}>
+        <option value="">Nothing special</option>{looks.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
       {(scene.visual === "generate" || scene.visual === "presenter" || scene.animate) && <label>{scene.visual === "generate" ? "What should the clip show?" : "How should it move?"}
         <textarea rows={2} maxLength={1200} value={scene.prompt} onChange={e => onChange({ prompt: e.target.value })} /></label>}
       {(scene.visual === "asset" || scene.visual === "presenter") && <div className="video-scene-options">

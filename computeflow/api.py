@@ -1,16 +1,19 @@
 """Local research API with persisted request inspection and live trace events."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
 import re
 import secrets
+from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
@@ -44,9 +47,11 @@ from computeflow.contracts import (
     ChatComputeOptions,
     ChatMessage,
     ComputeBudget,
+    ContentPart,
     ExecuteRequest,
     ExecuteResult,
     ExperimentConfig,
+    ImageUrlSpec,
     ModelDescriptor,
     PolicyConfig,
     Usage,
@@ -79,6 +84,7 @@ from computeflow.storage import Store
 from computeflow.task_files import StaleFile, TaskFiles, task_edit, workspace_context
 from computeflow.task_router import analyze
 from computeflow.v11_router import advise_routing_regime, v11_routing_evidence
+from computeflow.video.routes import Answer as VideoAnswer
 from computeflow.video.routes import build_router as build_video_router
 from computeflow.video.studio import Busy as VideoBusy
 from computeflow.video.studio import VideoService
@@ -860,7 +866,18 @@ async def chat_completions_endpoint(
     )
 
 
-async def ask_for_video(prompt: str, max_tokens: int, model_id: str, usd_cap: Decimal) -> str:
+def sees_pictures(model_id: str) -> bool:
+    """Refuse a checking model that cannot see. The answer says whether it runs here."""
+    store = get_store()
+    model = next((m for m in catalog(store, "live") if m.id == model_id and m.enabled), None)
+    if model is None or not model.supports_vision:
+        raise HTTPException(422, "Choose a connected model that can see pictures")
+    return any(p["id"] == model.provider and p["local"] for p in list_connections(store))
+
+
+async def ask_for_video(
+    prompt: str, max_tokens: int, model_id: str, usd_cap: Decimal, pictures: Sequence[Path] = ()
+) -> VideoAnswer:
     """One answer from one chosen model, under the same holds and limits as a chat message."""
     store = get_store()
     model = next((m for m in catalog(store, "live") if m.id == model_id and m.enabled), None)
@@ -874,10 +891,17 @@ async def ask_for_video(prompt: str, max_tokens: int, model_id: str, usd_cap: De
         scope = "cloud_and_local" if paid else "zero_price"
     if scope == "cloud_and_local" and usd_cap <= 0:
         raise HTTPException(422, "Set a spending limit for this step before using a paid model")
+    content: str | list[ContentPart] = prompt
+    if pictures:
+        content = [ContentPart(type="text", text=prompt)]
+        for path in pictures:
+            data = base64.b64encode(path.read_bytes()).decode()
+            image = ImageUrlSpec(url=f"data:image/jpeg;base64,{data}")
+            content.append(ContentPart(type="image_url", image_url=image))
     response = await chat_completions_endpoint(
         ChatCompletionRequest(
             model=model_id,
-            messages=[ChatMessage(role="user", content=prompt)],
+            messages=[ChatMessage(role="user", content=content)],
             max_tokens=min(max_tokens, model.output_limit, 32_768),
             computeflow=ChatComputeOptions(
                 mode="live",
@@ -899,7 +923,8 @@ async def ask_for_video(prompt: str, max_tokens: int, model_id: str, usd_cap: De
             reason = str(response["computeflow"]["stop_reason"]).replace("_", " ")
             message = f"The model did not finish its answer ({reason})."
         raise HTTPException(502, f"{message} Then try again, or choose another model.")
-    return answer
+    cost = response["computeflow"]["cost_micro_usd"]
+    return VideoAnswer(answer, None if cost is None else Decimal(cost) / 1_000_000)
 
 
 def scoped_models(options: ChatComputeOptions) -> tuple[ModelDescriptor, ...]:
@@ -1876,4 +1901,4 @@ def tighten_allowance_hold(request: AllowanceTightenInput) -> dict:
     return read_allowance()
 
 
-app.include_router(build_video_router(get_videos, ask_for_video))
+app.include_router(build_video_router(get_videos, ask_for_video, sees_pictures))

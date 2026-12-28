@@ -678,3 +678,10 @@
   .video-scene-fields {grid-column:1/-1;grid-row:2}
   .video-scene-buttons {display:flex}
 }
+.video-start-files {margin-top:18px}
+.video-start-files strong {font-size:12px;font-weight:550;color:var(--muted)}
+.video-start-files .button {margin-top:10px}
+.video-start-files input[type=file] {display:none}
+.video-start-files ul {list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.video-start-files li {display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,190px) minmax(0,1.3fr) auto;gap:10px;align-items:center;overflow-wrap:anywhere}
+@media(max-width:660px) {.video-start-files li {grid-template-columns:minmax(0,1fr) auto}.video-start-files li>select,.video-start-files li>input {grid-column:1/-1}.video-start-files li>.icon-button {grid-row:1;grid-column:2}}

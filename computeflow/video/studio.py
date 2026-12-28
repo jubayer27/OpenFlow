@@ -2,21 +2,23 @@
 
 import asyncio
 import hashlib
-import json
 import os
 import re
 import shutil
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
+from fastapi import HTTPException
 
 from computeflow.video import engine as engines
 from computeflow.video import media, script, voice
+from computeflow.video.check import Checker, Verdict
 from computeflow.video.engine import Cancelled, Engine, EngineError
 from computeflow.video.media import FPS, MediaError
 from computeflow.video.projects import (
@@ -28,6 +30,7 @@ from computeflow.video.projects import (
     Scene,
     now,
 )
+from computeflow.video.script import fingerprint
 
 # Raise this when the drawing changes, so that saved scenes are made again.
 LOOK = 1
@@ -35,6 +38,8 @@ LEAD, TAIL = 0.25, 0.45
 SHORTEST, SILENT_SCENE = 2.0, 3.0
 LONGEST_CLIP_SOUND = 90.0
 MAX_PARTS = 4
+# Clips take minutes and pictures take seconds, so faults should be found in the picture.
+PICTURE_TRIES, CLIP_TRIES = 4, 2
 TRANSITION_FRAMES = {"fade": 10, "slide": 12, "cut": 0}
 MAX_UPLOAD_BYTES = 1_000_000_000
 MEDIA_SUFFIXES = {
@@ -49,13 +54,9 @@ class Busy(RuntimeError):
     pass
 
 
-def digest(*parts: object) -> str:
-    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:24]
-
-
 def plan_key(project: Project) -> str:
     """Changes when a new render would look or sound different."""
-    return digest(
+    return fingerprint(
         LOOK,
         project.brief.format,
         project.style.model_dump(),
@@ -75,8 +76,9 @@ class Take:
     audio: np.ndarray | None = None
     words: list[voice.Word] = field(default_factory=list)
     clip: Path | None = None
-    clip_key: str = ""
     how: str = ""
+    first: Path | None = None  # the picture a new clip starts from
+    checks: list["Shot"] = field(default_factory=list)
     start: float = 0.0
     file: Path | None = None
     key: str = ""
@@ -84,6 +86,15 @@ class Take:
     @property
     def frames(self) -> int:
         return round(self.seconds * FPS)
+
+
+@dataclass
+class Shot:
+    """One attempt at a picture or a clip."""
+
+    file: Path
+    verdict: Verdict | None
+    tries: int
 
 
 class VideoService:
@@ -254,36 +265,76 @@ class VideoService:
         if self._running and project_id in (None, self._running):
             raise Busy("A video is being made. Wait for it to finish, or stop it first.")
 
-    def start(self, project_id: str) -> Project:
+    def start(
+        self,
+        project_id: str,
+        checker: Checker | None = None,
+        prepare: Callable[[Callable[[float, str], None]], Awaitable[None]] | None = None,
+    ) -> Project:
+        """Render in the background. `prepare` can first write the script and plan the scenes."""
         self._not_running()
         project = self.store.get(project_id)
-        if not project.scenes:
+        if not project.scenes and prepare is None:
             raise ValueError("Plan the scenes first")
         self._running = project_id
         self._stop.clear()
         self._report(project_id, 0, "Starting")
-        self._task = asyncio.create_task(self._work(project))
+        self._task = asyncio.create_task(self._work(project_id, checker, prepare))
         return self.store.get(project_id)
 
-    async def _work(self, project: Project) -> None:
+    async def _prepare_all(self, project_id: str, prepare) -> None:
+        """Run the steps before the render, and drop them as soon as the owner stops."""
+        steps = asyncio.ensure_future(
+            prepare(lambda share, message: self._report(project_id, share, message))
+        )
         try:
-            await asyncio.to_thread(self._render, project)
+            while not steps.done():
+                if self._stop.is_set():
+                    raise Cancelled
+                await asyncio.wait({steps}, timeout=0.3)
+            await steps
+        finally:
+            steps.cancel()
+
+    async def get_voice(self, project_id: str, report: Callable[[float, str], None]) -> None:
+        """Fetch the voice when a video needs it, or fall back to captions where it cannot run."""
+        style = self.store.get(project_id).style
+        if style.voice == voice.NO_VOICE or voice.installed(self.voice_folder):
+            return
+        if not voice.supported():
+            quiet = style.model_copy(update={"voice": voice.NO_VOICE})
+            self.store.change(project_id, lambda p: setattr(p, "style", quiet))
+            return
+        self.install_voice()
+        while self.voice_job and self.voice_job["status"] == "running":
+            report(0, f"Getting the voice, {self.voice_job['percent']}%")
+            await asyncio.sleep(0.5)
+        if self.voice_job:
+            raise voice.VoiceError(self.voice_job["message"])
+
+    async def _work(self, project_id: str, checker: Checker | None, prepare) -> None:
+        try:
+            if prepare:
+                await self._prepare_all(project_id, prepare)
+            await asyncio.to_thread(self._render, self.store.get(project_id), checker)
         except Cancelled:
             message = "Stopped. Finished scenes are kept."
             if self._closing.is_set():
                 message = "OpenFlow was closed during this render. Start it again; finished scenes are kept."
-            self._finish(project.id, "cancelled", message)
-        except (EngineError, MediaError, voice.VoiceError) as error:
-            self._finish(project.id, "failed", str(error))
+            self._finish(project_id, "cancelled", message)
+        except (EngineError, MediaError, voice.VoiceError, ValueError) as error:
+            self._finish(project_id, "failed", str(error))
         except OSError as error:
             full = error.errno == 28
             self._finish(
-                project.id, "failed",
+                project_id, "failed",
                 "The disk is full. Free some space and try again." if full
                 else "A file of this video could not be read or written.",
             )
+        except HTTPException as error:  # the writing model refused or failed
+            self._finish(project_id, "failed", str(error.detail))
         except Exception:
-            self._finish(project.id, "failed", "Something went wrong while making the video.")
+            self._finish(project_id, "failed", "Something went wrong while making the video.")
             raise
         finally:
             self._running = None
@@ -315,6 +366,10 @@ class VideoService:
         return self.store.delete_all()
 
     @property
+    def stopping(self) -> bool:
+        return self._stop.is_set()
+
+    @property
     def busy(self) -> bool:
         return self._running is not None
 
@@ -332,9 +387,9 @@ class VideoService:
         if self._stop.is_set():
             raise Cancelled
 
-    def _render(self, project: Project) -> None:
+    def _render(self, project: Project, checker: Checker | None = None) -> None:
         work = self.store.folder(project.id) / "work"
-        for name in ("clips", "scenes", "joined"):
+        for name in ("clips", "scenes", "joined", "notes"):
             (work / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         size = media.SIZES[project.brief.format]
         steps = len(project.scenes)
@@ -343,7 +398,7 @@ class VideoService:
         takes: list[Take] = []
         for index, scene in enumerate(project.scenes):
             self._check_stop()
-            self._report(project.id, 0.10 * index / steps, f"Voice {index + 1} of {steps}")
+            self._report(project.id, 0.10 * index / steps, f"Recording the voice, {index + 1} of {steps}")
             takes.append(self._prepare(project, scene, assets.get(scene.asset_id), index))
         at = 0.0
         for take in takes:
@@ -354,15 +409,7 @@ class VideoService:
             t.scene.visual in ("generate", "presenter") or t.scene.animate for t in takes
         )
         status = self.engine().status() if needs_engine else {"connected": False, "abilities": {}}
-        quality = self._quality(status)
-        for take in takes:
-            self._check_stop()
-            n = take.index + 1
-            self._report(project.id, 0.10 + 0.65 * take.index / steps, f"Picture {n} of {steps}")
-            try:
-                self._film(project, take, status, quality, work / "clips")
-            except EngineError as error:
-                raise EngineError(f"Scene {n}: {error}") from error
+        self._film_all(project, takes, status, checker, work)
 
         tail = TRANSITION_FRAMES[project.style.transition]
         for take in takes:
@@ -377,7 +424,7 @@ class VideoService:
         output = work / "new.mp4"
         self._master(project, takes, joined, output, work)
         self._report(project.id, 0.98, "Checking the result")
-        video = self._review(project, takes, output, size)
+        video = self._review(project, takes, output, size, checker)
         folder = self.store.folder(project.id)
         media.still(output, folder / "poster.jpg", min(1.0, video["seconds"] / 2), 640)
         os.replace(output, folder / "video.mp4")
@@ -413,56 +460,195 @@ class VideoService:
                 return name
         return None
 
-    def _film(self, project: Project, take: Take, status: dict, quality: str | None, folder: Path):
-        scene, asset = take.scene, take.asset
-        photo = self.asset_path(project.id, asset) if asset and asset.kind == "image" else None
-        speaks = scene.visual == "presenter" and photo is not None and take.audio is not None
-        if speaks and status["abilities"].get("speech", {}).get("ready"):
-            self._speech_clip(project, take, photo, folder)
-        elif photo and quality and (speaks or scene.animate):
-            prompt = scene.prompt
-            if speaks:
-                prompt += " The person looks at the camera with a calm smile, lips closed."
-            self._model_clip(project, take, prompt, photo, quality, folder)
-            take.how = "photo_moved"
-        elif asset and asset.kind != "audio":
-            take.how = "photo" if scene.visual == "presenter" and photo else "file"
-        elif scene.visual == "generate" and quality:
-            self._model_clip(project, take, scene.prompt or scene.narration, None, quality, folder)
-            take.how = "generated"
-        else:
-            take.how = "card" if scene.visual == "card" else "card_instead"
+    def _film_all(
+        self, project: Project, takes: list[Take], status: dict, checker: Checker | None, work: Path
+    ) -> None:
+        """Decide how each scene is shown, then make and check what a model has to make.
 
-    def _speech_clip(self, project: Project, take: Take, photo: Path, folder: Path) -> None:
+        All pictures come first, then all clips, so that the graphics card rarely changes models.
+        """
+        quality = self._quality(status)
+        ready = {name for name, ability in status["abilities"].items() if ability["ready"]}
+        for take in takes:
+            take.how = self._how(take, quality, ready)
+        if checker and checker.local and status.get("this_computer"):
+            make_room = self.engine().free
+        else:
+            make_room = None
+
+        new = [take for take in takes if take.how == "generated"]
+        if "picture" in ready:
+
+            def draw(take: Take, attempt: int, fix: str) -> Path:
+                return self._picture(project, take, quality, attempt, fix, work / "clips")
+
+            shots = self._until_good(
+                project, new, draw, checker, PICTURE_TRIES, (0.10, 0.28), "picture", work, make_room
+            )
+            for take, shot in shots:
+                take.first = shot.file
+                take.checks.append(shot)
+
+        def film(take: Take, attempt: int, _fix: str) -> Path:
+            if take.how == "speaks":
+                return self._speech_clip(project, take, attempt, work / "clips")
+            return self._model_clip(project, take, quality, attempt, work / "clips")
+
+        moving = [take for take in takes if take.how in ("speaks", "photo_moved", "generated")]
+        shots = self._until_good(
+            project, moving, film, checker, CLIP_TRIES, (0.28, 0.75), "clip", work, make_room
+        )
+        for take, shot in shots:
+            take.clip = shot.file
+            take.checks.append(shot)
+
+    @staticmethod
+    def _how(take: Take, quality: str | None, ready: set[str]) -> str:
+        scene, asset = take.scene, take.asset
+        photo = asset is not None and asset.kind == "image"
+        speaks = scene.visual == "presenter" and photo and take.audio is not None
+        if speaks and "speech" in ready:
+            return "speaks"
+        if scene.visual == "generate":
+            if quality:
+                # Without a picture model, a clip can still start from the owner's own picture.
+                return "photo_moved" if photo and "picture" not in ready else "generated"
+            return "file_instead" if photo else "card_instead"
+        if photo and quality and (speaks or scene.animate):
+            return "photo_moved"
+        if asset and asset.kind != "audio":
+            return "photo" if scene.visual == "presenter" and photo else "file"
+        return "card" if scene.visual == "card" else "card_instead"
+
+    def _until_good(
+        self, project: Project, takes: list[Take], make, checker: Checker | None, tries: int,
+        span: tuple[float, float], noun: str, work: Path, make_room,
+    ) -> list[tuple[Take, Shot]]:
+        """Make every item, check it, and make the failed ones again. The best attempt is kept."""
+        best: dict[int, Shot] = {}
+        fixes: dict[int, str] = {}
+        waiting = takes
+        begin, end = span
+        for attempt in range(tries):
+            made: list[tuple[Take, Path]] = []
+            for done, take in enumerate(waiting):
+                self._check_stop()
+                # The first round is most of the work, and the bar must never go back.
+                share = done / len(waiting) * 0.7 if attempt == 0 else 0.7 + 0.3 * attempt / tries
+                verb = "Making" if attempt == 0 else "Improving"
+                self._report(
+                    project.id, begin + (end - begin) * share,
+                    f"{verb} {noun} {done + 1} of {len(waiting)}",
+                )
+                try:
+                    made.append((take, make(take, attempt, fixes.get(take.index, ""))))
+                except EngineError as error:
+                    if take.index not in best:
+                        raise EngineError(f"Scene {take.index + 1}: {error}") from error
+            waiting = []
+            if checker and made and make_room:
+                make_room()
+            for done, (take, file) in enumerate(made):
+                self._check_stop()
+                verdict = None
+                if checker:
+                    share = 0.7 + 0.3 * (attempt + 0.5) / tries
+                    self._report(
+                        project.id, begin + (end - begin) * share,
+                        f"Checking {noun} {done + 1} of {len(made)}",
+                    )
+                    verdict = self._judge(project, take, file, checker, work / "notes")
+                shot = Shot(file, verdict, attempt + 1)
+                known = best.get(take.index)
+                if known is None or (
+                    verdict and known.verdict and verdict.score > known.verdict.score
+                ):
+                    best[take.index] = shot
+                else:
+                    known.tries = attempt + 1
+                if verdict and not verdict.passed:
+                    fixes[take.index] = verdict.fix
+                    waiting.append(take)
+            if not waiting:
+                break
+        return [(take, best[take.index]) for take in takes]
+
+    def _judge(
+        self, project: Project, take: Take, file: Path, checker: Checker, notes: Path
+    ) -> Verdict | None:
+        asset = take.asset if take.asset and take.asset.kind == "image" else None
+        reference = self.asset_path(project.id, asset) if asset else None
+        kind = asset.role if asset and asset.role in ("person", "product") else "picture"
+        order = take.scene.prompt or take.scene.narration
+        return checker.judge(file, order, take.scene.narration, reference, kind, notes)
+
+    def _picture(
+        self, project: Project, take: Take, quality: str, attempt: int, fix: str, folder: Path
+    ) -> Path:
+        """The first frame of a new clip, like the owner's own picture when the scene has one."""
+        size = engines.SIZES[quality][project.brief.format]
+        asset = take.asset if take.asset and take.asset.kind == "image" else None
+        prompt = f"{take.scene.prompt or take.scene.narration} {fix}".strip()
+        if asset:
+            kind = asset.role if asset.role in ("person", "product") else "subject"
+            prompt += f" Show exactly the {kind} from the reference picture, unchanged."
+        prompt += f" Style: {project.style.look}. A single film frame without any text."
+        key = fingerprint(
+            "picture", prompt, size, asset and asset.id, take.scene.take, attempt
+        )
+        target = folder / f"{key}.png"
+        if not target.exists():
+            part = folder / f"{key}.part.png"
+            files = {"like": self.asset_path(project.id, asset)} if asset else {}
+            try:
+                self.engine().run(
+                    lambda names: engines.picture_graph(
+                        prompt, size, _seed(key), list(names.values())
+                    ),
+                    files, part, self._stop.is_set, engines.PICTURE_FILES,
+                )
+                os.replace(part, target)
+            finally:
+                part.unlink(missing_ok=True)
+        return target
+
+    def _speech_clip(self, project: Project, take: Take, attempt: int, folder: Path) -> Path:
+        photo = self.asset_path(project.id, take.asset)
         size = engines.SIZES["speech"][project.brief.format]
         prompt = f"{take.scene.prompt} The person speaks to the camera. {project.style.look}"
         heard = hashlib.sha256(take.audio.tobytes()).hexdigest()
-        take.clip_key = digest("speech", prompt, size, heard, photo.name, take.scene.take)
-        take.clip, take.how = folder / f"{take.clip_key}.mp4", "speaks"
-        if take.clip.exists():
-            return
-        sound, part = folder / f"{take.clip_key}.wav", folder / f"{take.clip_key}.part.mp4"
+        key = fingerprint("speech", prompt, size, heard, photo.name, take.scene.take, attempt)
+        clip = folder / f"{key}.mp4"
+        if clip.exists():
+            return clip
+        sound, part = folder / f"{key}.wav", folder / f"{key}.part.mp4"
         quiet = np.zeros(max(0, round(take.seconds * voice.RATE) - len(take.audio)), np.float32)
         voice.write_wav(sound, np.concatenate([take.audio, quiet]), voice.RATE)
         try:
             self.engine().run(
                 lambda names: engines.speech_graph(
-                    prompt, size, take.seconds, _seed(take.clip_key), names["image"], names["audio"]
+                    prompt, size, take.seconds, _seed(key), names["image"], names["audio"]
                 ),
                 {"image": photo, "audio": sound},
                 part,
                 self._stop.is_set,
             )
-            os.replace(part, take.clip)
+            os.replace(part, clip)
+            return clip
         finally:
             sound.unlink(missing_ok=True)
             part.unlink(missing_ok=True)
 
     def _model_clip(
-        self, project: Project, take: Take, prompt: str, photo: Path | None, quality: str,
-        folder: Path,
-    ) -> None:
+        self, project: Project, take: Take, quality: str, attempt: int, folder: Path
+    ) -> Path:
         """Make a clip as long as the scene. A long scene continues from the last frame."""
+        photo = take.first
+        prompt = take.scene.prompt or take.scene.narration
+        if take.how == "photo_moved":
+            photo = self.asset_path(project.id, take.asset)
+            if take.scene.visual == "presenter":
+                prompt += " The person looks at the camera with a calm smile, lips closed."
         size = engines.SIZES[quality][project.brief.format]
         fps, most = engines.CLIP[quality]
         prompt = f"{prompt} Style: {project.style.look}"
@@ -471,11 +657,11 @@ class VideoService:
         build = engines.high_graph if quality == "high" else engines.standard_graph
         files: list[Path] = []
         start = photo
-        key = digest("film", quality, prompt, size, photo and photo.name, take.scene.take)
+        key = fingerprint("film", quality, prompt, size, photo and photo.name, take.scene.take, attempt)
         for n in range(parts):
             left = seconds - n * most / fps
             frames = engines.clip_frames(quality, left)
-            key = digest(key, n, frames)
+            key = fingerprint(key, n, frames)
             target = folder / f"{key}.mp4"
             if not target.exists():
                 part = folder / f"{key}.part.mp4"
@@ -496,10 +682,10 @@ class VideoService:
                 start = folder / f"{key}.last.png"
                 if not start.exists():
                     media.last_frame(target, start)
-        take.clip, take.clip_key = files[-1], key
+        clip = files[-1]
         if len(files) > 1:
-            take.clip = folder / f"{key}.whole.mp4"
-            if not take.clip.exists():
+            clip = folder / f"{key}.whole.mp4"
+            if not clip.exists():
                 whole = folder / f"{key}.whole.part.mp4"
                 listing = folder / f"{key}.txt"
                 listing.write_text("".join(f"file '{path.name}'\n" for path in files))
@@ -508,7 +694,8 @@ class VideoService:
                      "-pix_fmt", "yuv420p", whole],
                     cancelled=self._stop.is_set,
                 )
-                os.replace(whole, take.clip)
+                os.replace(whole, clip)
+        return clip
 
     def _compose(
         self, project: Project, take: Take, size, tail: int, folder: Path, *, last: bool
@@ -523,8 +710,8 @@ class VideoService:
         if card and not heading:
             # The spoken line itself is the picture, so captions would only repeat it.
             heading, words = scene.narration, []
-        take.key = digest(
-            LOOK, size, take.frames, tail, words, take.how, take.clip_key, take.index % 12, last,
+        take.key = fingerprint(
+            LOOK, size, take.frames, tail, words, take.how, take.clip and take.clip.name, take.index % 12, last,
             heading, scene.clip_start,
             asset and asset.file, asset and asset.role, logo and logo.file, style.accent,
         )
@@ -616,7 +803,7 @@ class VideoService:
         pieces: list[Path] = []
         for before, take in zip([None, *takes[:-1]], takes, strict=True):
             self._check_stop()
-            key = digest(LOOK, before and before.key, take.key, kind)
+            key = fingerprint(LOOK, before and before.key, take.key, kind)
             target = folder / f"{key}.mp4"
             pieces.append(target)
             if target.exists():
@@ -712,7 +899,10 @@ class VideoService:
                 cancelled=self._stop.is_set,
             )
 
-    def _review(self, project: Project, takes: list[Take], output: Path, size) -> dict:
+    def _review(
+        self, project: Project, takes: list[Take], output: Path, size,
+        checker: Checker | None = None,
+    ) -> dict:
         """Check the finished file itself, and say where a scene differs from its plan."""
         total = sum(take.frames for take in takes) / FPS
         info = media.probe(output)
@@ -748,11 +938,29 @@ class VideoService:
 
         for how, text in (
             ("card_instead", "shown as text cards, because no video model is ready"),
+            ("file_instead", "shows your picture, because no video model is ready"),
             ("photo", "shows the photo without lip-sync, because the speaking model is not ready"),
             ("photo_moved", ""),
         ):
             if text and (which := scenes(how)):
                 checks.append({"ok": False, "text": f"{which}: {text}"})
+        seen = [t for t in takes if t.checks]
+        judged = [t for t in seen if t.checks[-1].verdict]
+        good = [t for t in judged if all(c.verdict and c.verdict.passed for c in t.checks)]
+        if good:
+            checks.append({"ok": True, "text": f"{len(good)} of {len(seen)} AI clips match their scene"})
+        for take in judged:
+            if take not in good:
+                last = next(
+                    (c for c in reversed(take.checks) if c.verdict and not c.verdict.passed), None
+                )
+                why = "; ".join(last.verdict.problems) if last else ""
+                checks.append({"ok": False, "text": (
+                    f"Scene {take.index + 1}: the best attempt still has a fault. {why}").strip()})
+        if checker and len(judged) < len(seen):
+            count = len(seen) - len(judged)
+            checks.append({"ok": False, "text": (
+                f"{count} AI clips could not be checked. {checker.failure}").strip()})
         short = [
             str(t.index + 1) for t in takes
             if t.how == "file" and t.asset.kind == "video" and not t.scene.clip_sound
@@ -780,7 +988,7 @@ class VideoService:
             "checks": checks,
             "scenes": [
                 {"id": t.scene.id, "start": round(t.start, 2), "seconds": round(t.seconds, 2),
-                 "how": t.how}
+                 "how": t.how, "tries": sum(c.tries for c in t.checks)}
                 for t in takes
             ],
         }

@@ -2,7 +2,8 @@
 
 The graphs follow the official ComfyUI templates for Wan 2.2 (Apache 2.0), checked 2026-12-28:
 https://github.com/Comfy-Org/workflow_templates (video_wan2_2_5B_ti2v, video_wan2_2_14B_t2v,
-video_wan2_2_14B_i2v, video_wan2_2_14B_s2v).
+video_wan2_2_14B_i2v, video_wan2_2_14B_s2v) and for FLUX.2 Klein 4B (Apache 2.0,
+image_flux2_klein_image_edit_4b_distilled).
 """
 
 import ipaddress
@@ -17,6 +18,8 @@ import httpx
 
 DEFAULT_URL = "http://127.0.0.1:8188"
 MAX_CLIP_BYTES = 500_000_000
+VIDEO_FILES = (".mp4", ".webm", ".mkv", ".mov")
+PICTURE_FILES = (".png", ".jpg", ".webp")
 POLL_SECONDS = 2.0
 CLIP_TIMEOUT_SECONDS = 3 * 3600
 
@@ -42,6 +45,18 @@ I2V_LOW = ("diffusion_models", "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors"
 I2V_LORA_HIGH = ("loras", "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors")
 I2V_LORA_LOW = ("loras", "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors")
 
+PICTURE_MODEL = ("diffusion_models", "flux-2-klein-4b-fp8.safetensors")
+PICTURE_ENCODER = ("text_encoders", "qwen_3_4b.safetensors")
+PICTURE_VAE = ("vae", "flux2-vae.safetensors")
+_ELSEWHERE = {
+    PICTURE_MODEL: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/"
+    + PICTURE_MODEL[1],
+    PICTURE_ENCODER: "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/"
+    + "/".join(PICTURE_ENCODER),
+    PICTURE_VAE: "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/"
+    + "/".join(PICTURE_VAE),
+}
+
 # What each ability needs on the ComfyUI server.
 NEEDS = {
     "standard": (MODEL_5B, VAE_22, TEXT_ENCODER),
@@ -49,6 +64,7 @@ NEEDS = {
         T2V_HIGH, T2V_LOW, T2V_LORA_HIGH, T2V_LORA_LOW,
         I2V_HIGH, I2V_LOW, I2V_LORA_HIGH, I2V_LORA_LOW, VAE_21, TEXT_ENCODER,
     ),
+    "picture": (PICTURE_MODEL, PICTURE_ENCODER, PICTURE_VAE),
     "speech": (SPEECH_MODEL, SPEECH_ENCODER, SPEECH_LORA, VAE_21, TEXT_ENCODER),
 }
 # The negative prompt that Wan was published with.
@@ -76,6 +92,8 @@ class Cancelled(RuntimeError):
 
 
 def download_url(item: tuple[str, str]) -> str:
+    if item in _ELSEWHERE:
+        return _ELSEWHERE[item]
     folder, name = item
     base = _REPACKED_21 if item == TEXT_ENCODER else _REPACKED_22
     return f"{base}{folder}/{name}"
@@ -162,6 +180,68 @@ def _save(graph: dict, images: list, fps: int) -> dict:
             "filename_prefix": "openflow/clip",
             "format": "auto",
             "codec": "auto",
+        },
+    }
+    return graph
+
+
+def picture_graph(prompt: str, size, seed: int, references: list[str]) -> dict:
+    """FLUX.2 Klein 4B in 4 steps: the first frame of a clip, like the reference pictures."""
+    graph = {
+        "clip": {
+            "class_type": "CLIPLoader",
+            "inputs": {"clip_name": PICTURE_ENCODER[1], "type": "flux2", "device": "default"},
+        },
+        "vae": {"class_type": "VAELoader", "inputs": {"vae_name": PICTURE_VAE[1]}},
+        "model": {
+            "class_type": "UNETLoader",
+            "inputs": {"unet_name": PICTURE_MODEL[1], "weight_dtype": "default"},
+        },
+        "positive": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["clip", 0]}},
+        "negative": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["positive", 0]}},
+    }
+    guide = {"positive": ["positive", 0], "negative": ["negative", 0]}
+    for n, name in enumerate(references):
+        graph[f"image{n}"] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        graph[f"scaled{n}"] = {
+            "class_type": "ImageScaleToTotalPixels",
+            "inputs": {
+                "image": [f"image{n}", 0], "upscale_method": "lanczos", "megapixels": 1.0,
+                "resolution_steps": 16,
+            },
+        }
+        graph[f"seen{n}"] = {
+            "class_type": "VAEEncode", "inputs": {"pixels": [f"scaled{n}", 0], "vae": ["vae", 0]},
+        }
+        for side, source in guide.items():
+            graph[f"{side}{n}"] = {
+                "class_type": "ReferenceLatent",
+                "inputs": {"conditioning": source, "latent": [f"seen{n}", 0]},
+            }
+            guide[side] = [f"{side}{n}", 0]
+    width, height = size
+    graph |= {
+        "guider": {"class_type": "CFGGuider", "inputs": {"model": ["model", 0], "cfg": 1.0, **guide}},
+        "sampler": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
+        "steps": {
+            "class_type": "Flux2Scheduler", "inputs": {"steps": 4, "width": width, "height": height},
+        },
+        "noise": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
+        "latent": {
+            "class_type": "EmptyFlux2LatentImage",
+            "inputs": {"width": width, "height": height, "batch_size": 1},
+        },
+        "sample": {
+            "class_type": "SamplerCustomAdvanced",
+            "inputs": {
+                "noise": ["noise", 0], "guider": ["guider", 0], "sampler": ["sampler", 0],
+                "sigmas": ["steps", 0], "latent_image": ["latent", 0],
+            },
+        },
+        "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sample", 0], "vae": ["vae", 0]}},
+        "save": {
+            "class_type": "SaveImage",
+            "inputs": {"images": ["decode", 0], "filename_prefix": "openflow/picture"},
         },
     }
     return graph
@@ -404,8 +484,9 @@ class Engine:
         files: dict[str, Path],
         target: Path,
         cancelled: Callable[[], bool],
+        kinds: tuple[str, ...] = VIDEO_FILES,
     ) -> None:
-        """Send files, queue one graph, wait for it, and download its clip."""
+        """Send files, queue one graph, wait for it, and download what it made."""
         try:
             with self._client(120) as client:
                 names = {key: self._upload(client, path) for key, path in files.items()}
@@ -415,14 +496,24 @@ class Engine:
                 if reply.status_code != 200:
                     raise EngineError(f"ComfyUI refused the job: {self._refusal(reply)}")
                 job = str(reply.json()["prompt_id"])
-                output = self._wait(client, job, cancelled)
+                output = self._wait(client, job, cancelled, kinds)
                 self._download(client, output, target)
         except (httpx.HTTPError, KeyError, ValueError, TypeError) as error:
             raise EngineError(
                 "The connection to ComfyUI was lost. Check that it is still running."
             ) from error
 
-    def _wait(self, client: httpx.Client, job: str, cancelled: Callable[[], bool]) -> dict:
+    def free(self) -> None:
+        """Give the graphics memory back, so that a checking model on this computer fits in it."""
+        try:
+            with self._client(20) as client:
+                client.post("/api/free", json={"unload_models": True, "free_memory": True})
+        except httpx.HTTPError:
+            pass  # only slower without it
+
+    def _wait(
+        self, client: httpx.Client, job: str, cancelled: Callable[[], bool], kinds: tuple[str, ...]
+    ) -> dict:
         deadline = time.monotonic() + CLIP_TIMEOUT_SECONDS
         lost = 0
         while time.monotonic() < deadline:
@@ -446,10 +537,10 @@ class Engine:
                     for value in output.values():
                         for item in value if isinstance(value, list) else ():
                             if isinstance(item, dict) and str(item.get("filename", "")).endswith(
-                                (".mp4", ".webm", ".mkv", ".mov")
+                                kinds
                             ):
                                 return item
-                raise EngineError("ComfyUI finished without a video file")
+                raise EngineError("ComfyUI finished without a file")
             time.sleep(POLL_SECONDS)
         self._stop(client, job)
         raise EngineError("ComfyUI needed more than 3 hours for one clip, so it was stopped")

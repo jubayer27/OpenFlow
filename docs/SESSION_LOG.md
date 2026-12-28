@@ -375,3 +375,12 @@
 - Faults found by the browser trial and fixed: photo thumbnails were missing, the file field showed twice, and an unreachable model was explained in internal words.
 - Verification: 741 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 52 managed browser tests, Ruff, typecheck and the production build passed on Linux.
 - Exact next task: run the Standard quality on a graphics card with one 30-second project, note time per clip and faults, then decide on Kandinsky 6.0 as a second engine.
+
+## 2026-12-28 — CF-183 videos without approvals
+
+- Owner decision: "i need automation not user interection in every scene to approve". Same branch and pull request. No paid or hosted call.
+- Added one-button runs (`POST /v1/videos/{id}/auto`), FLUX.2 Klein 4B stills before each new clip, "Must look like" files, and a judge (`computeflow/video/check.py`) that scores stills and clips and has failed ones made again: 4 still tries, 2 clip tries, best attempt kept and its fault reported.
+- Tried in the browser with stand-ins for Ollama and ComfyUI that returned prepared answers and files, and the real voice: topic and four files to a finished 21 s video, one still refused and redrawn. The real ComfyUI 0.50.0 accepted the picture job with 0, 1 and 2 references and stopped at the empty stand-in model files.
+- Not tried: FLUX.2 Klein or Wan weights, a real judge, macOS by hand.
+- Verification: 747 Python tests passed and 15 skipped, run in two parts (707 and 40); 53 managed browser tests, run in two parts (50 and 3); Ruff, typecheck and the production build passed on Linux.
+- Exact next task: on a graphics card, run one 30-second project at Standard quality with `qwen3-vl:8b` as judge; note time per still and clip, how often the judge is wrong, and adjust the pass score of 7.

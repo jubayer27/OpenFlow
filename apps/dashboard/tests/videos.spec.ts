@@ -17,7 +17,7 @@ test("a pasted script and a picture become a finished video", async ({ page }) =
   await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", quality: "standard" } });
   await page.goto("/videos");
   await page.getByLabel("What is the video about?").fill("Why bees dance");
-  await page.getByRole("button", { name: "Continue to the script" }).click();
+  await page.getByRole("button", { name: "Go step by step" }).click();
   await expect(page).toHaveURL(/\/videos\/vid-/);
   await page.getByLabel("Spoken words").fill("Bees dance to share a map.\n\nWatch the next one you meet.");
   await page.getByRole("button", { name: "Continue to your files" }).click();
@@ -71,4 +71,32 @@ test("a paid model shows its limit and sends it with every request", async ({ pa
   await page.getByRole("button", { name: "How bees vote on a new home" }).click();
   await expect(page.getByLabel("What is the video about?")).toHaveValue("How bees vote on a new home");
   expect(sent).toEqual({ model: "cloud:a", usd_cap: "0.05", subject: "bees" });
+});
+
+test("one button makes the whole video, and a refused file keeps the form", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", quality: "standard" } });
+  // The voice is a large download, so this run uses a language that has none.
+  await page.goto("/videos");
+  await page.getByLabel("What is the video about?").fill("Bees and maps");
+  await page.getByLabel("Your script").fill("Bees dance to share a map.");
+  await page.getByLabel("Language").fill("Bengali");
+  await page.locator("input[type=file]").setInputFiles([
+    { name: "logo.png", mimeType: "image/png", buffer: await picture(page) },
+    { name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not a picture") },
+  ]);
+  await expect(page.getByLabel("What is logo.png?")).toHaveValue("logo");
+  await page.getByRole("button", { name: "Make my video" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "broken.png" })).toBeVisible();
+  await expect(page.getByLabel("Your script")).toHaveValue("Bees dance to share a map.");
+  await page.getByRole("button", { name: "Remove broken.png" }).click();
+  await page.getByRole("button", { name: "Make my video" }).click();
+  await expect(page).toHaveURL(/\/videos\/vid-/);
+  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 60000 });
+  await page.getByRole("button", { name: "3 Scenes" }).or(page.getByRole("button", { name: "Scenes", exact: true })).first().click();
+  await expect(page.getByRole("listitem", { name: "Scene 1" }).getByLabel("Spoken words")).toHaveValue("Bees dance to share a map.");
+  // The same run can be started from the files step of a project.
+  await page.getByRole("button", { name: "Your files" }).click();
+  await page.getByRole("button", { name: "Make the whole video" }).click();
+  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 60000 });
 });
