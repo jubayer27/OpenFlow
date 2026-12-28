@@ -919,6 +919,12 @@ async def ask_for_video(
     if response["computeflow"]["status"] != "completed" or not answer.strip():
         if response["computeflow"]["status"] == "provider_failed":
             message = "The model could not be reached or gave no usable answer. Check it in Connections."
+        elif response["computeflow"]["stop_reason"] == "no_feasible_action":
+            raise HTTPException(
+                502,
+                "This model cannot do this step within its spending limit and text size. "
+                "Raise the limit, shorten the text, or choose another model.",
+            )
         else:
             reason = str(response["computeflow"]["stop_reason"]).replace("_", " ")
             message = f"The model did not finish its answer ({reason})."

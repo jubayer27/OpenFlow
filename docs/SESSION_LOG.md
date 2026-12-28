@@ -382,5 +382,5 @@
 - Added one-button runs (`POST /v1/videos/{id}/auto`), FLUX.2 Klein 4B stills before each new clip, "Must look like" files, and a judge (`computeflow/video/check.py`) that scores stills and clips and has failed ones made again: 4 still tries, 2 clip tries, best attempt kept and its fault reported.
 - Tried in the browser with stand-ins for Ollama and ComfyUI that returned prepared answers and files, and the real voice: topic and four files to a finished 21 s video, one still refused and redrawn. The real ComfyUI 0.50.0 accepted the picture job with 0, 1 and 2 references and stopped at the empty stand-in model files.
 - Not tried: FLUX.2 Klein or Wan weights, a real judge, macOS by hand.
-- Verification: 747 Python tests passed and 15 skipped, run in two parts (707 and 40); 53 managed browser tests, run in two parts (50 and 3); Ruff, typecheck and the production build passed on Linux.
+- Verification: 747 Python tests passed and 15 skipped, run in two parts (707 and 40); 53 managed browser tests in one run; Ruff, typecheck and the production build passed on Linux.
 - Exact next task: on a graphics card, run one 30-second project at Standard quality with `qwen3-vl:8b` as judge; note time per still and clip, how often the judge is wrong, and adjust the pass score of 7.

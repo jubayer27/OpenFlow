@@ -76,6 +76,8 @@ test("a paid model shows its limit and sends it with every request", async ({ pa
 test("one button makes the whole video, and a refused file keeps the form", async ({ page }) => {
   test.setTimeout(90000);
   await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", quality: "standard" } });
+  // Other tests leave connections behind, and no real model may be called here.
+  await page.route("**/api/v1/models", route => route.fulfill({ json: { models: [] } }));
   // The voice is a large download, so this run uses a language that has none.
   await page.goto("/videos");
   await page.getByLabel("What is the video about?").fill("Bees and maps");

@@ -361,7 +361,8 @@ def test_paid_model_needs_a_limit(client, monkeypatch):
     video = new_video(client, "")
     route = f"/v1/videos/{video['id']}/script"
     assert client.post(route, json={"model": model}).status_code == 422
-    assert client.post(route, json={"model": model, "usd_cap": "0.000001"}).status_code != 200
+    refused = client.post(route, json={"model": model, "usd_cap": "0.000001"})
+    assert refused.status_code == 502 and "Raise the limit" in refused.json()["detail"]
     assert prompts == []
     assert client.post(route, json={"model": model, "usd_cap": "1"}).status_code == 200
     assert client.post(route, json={"model": "nothing"}).status_code == 422
