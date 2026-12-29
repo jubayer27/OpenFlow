@@ -94,3 +94,15 @@ export function costLabel(result: Result): string {
 }
 export const shortId = (id: string) => id.slice(0, 8);
 export const isTerminal = (status: string) => !["queued", "planning", "executing"].includes(status);
+
+export type StartingRoute = { scope: "local" | "zero_price" | "cloud_and_local"; cap: string };
+/** Where a new message goes before the user chooses: local models first, and a cloud provider only
+ *  when it is all that is connected. Paid models get a small cap, and only if a monthly limit is set. */
+export async function startingRoute(models: Model[]): Promise<StartingRoute | null> {
+  const usable = models.filter(m => m.enabled && !m.synthetic);
+  if (!usable.length) return null;
+  if (usable.some(m => m.local)) return { scope: "local", cap: "0" };
+  if (usable.every(m => m.input_micro_usd_per_1k === 0 && m.output_micro_usd_per_1k === 0)) return { scope: "zero_price", cap: "0" };
+  const limit = await api<{ configured: boolean; month: { remaining_micro_usd: number } | null }>("/v1/allowance").catch(() => null);
+  return { scope: "cloud_and_local", cap: limit?.configured && (limit.month?.remaining_micro_usd ?? 0) > 0 ? "0.10" : "0" };
+}

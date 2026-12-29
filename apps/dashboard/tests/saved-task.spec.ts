@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 
 test("the simple Task page reopens a saved thread and continues it", async ({ page }) => {
+  // Other tests leave cloud models in the shared data, and the first route depends on the models.
+  await page.route("**/api/v1/models", route => route.fulfill({ json: { models: [{ id: "loc:a", provider: "loc", enabled: true,
+    synthetic: false, local: true, input_micro_usd_per_1k: 0, output_micro_usd_per_1k: 0 }] } }));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/playground");
   await expect(page.getByRole("heading", { name: "What do you want to get done?" })).toBeVisible();
@@ -84,6 +87,7 @@ test("the workspace file picker separates proposing an edit from applying it", a
     }
   });
   await page.goto("/playground");
+  await page.getByLabel("Model routing").selectOption("local");
   await page.getByRole("button", { name: "Workspace files" }).click();
   await page.getByRole("button", { name: "calc.py" }).click();
   await page.getByLabel("File to edit").selectOption("src/calc.py");
@@ -154,6 +158,7 @@ test("multi-file task patch reviews per-file diffs and applies atomically", asyn
     }
   });
   await page.goto("/playground");
+  await page.getByLabel("Model routing").selectOption("local");
   await page.getByRole("button", { name: "Workspace files" }).click();
   await page.getByRole("button", { name: "calc.py" }).click();
   await page.getByRole("button", { name: "helper.py" }).click();

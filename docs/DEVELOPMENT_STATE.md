@@ -1,6 +1,7 @@
 # Development state
 
-- Updated: 2026-12-29 (CF-176 to CF-179, CF-183 and CF-184 only; the other entries keep their own dates).
+- Updated: 2026-12-29 (CF-176 to CF-179, CF-181, CF-183 and CF-184 only; the other entries keep their own dates).
+- CF-181: cloud connections were followed from key to answer and the gaps fixed (see `TASKS.md` and `SESSION_LOG.md`). The data format is unchanged. No call with a real key yet.
 - CF-184: the Videos page sets up its own ComfyUI and models with one button, starts videos from a brand kit, and shows moving AI pictures where video clips do not fit. CI installs and starts the engine on an Apple M1 and downloads one real model file; no picture or clip has been made with real models.
 - CF-183: the Videos page is built and works from script to finished file with uploads, voice and text cards. One button makes the whole video without approvals; a connected vision model checks each still and clip, and failed ones are made again (4 still tries, 2 clip tries). AI clips need the owner's ComfyUI with Wan 2.2 and FLUX.2 Klein 4B and have not been run with real weights or a real checking model (see `VIDEO_STUDIO.md`). Projects are folders in `Videos` beside the vault key; the database is unchanged.
 - CF-179: version 0.3.2 keeps the cost of a call unknown when the provider bills cache writes and no price is saved for them (see `TASKS.md` and `SESSION_LOG.md`). The data format is unchanged (version 2).

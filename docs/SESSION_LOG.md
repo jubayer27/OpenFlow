@@ -366,6 +366,18 @@
 - Verification: 707 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 50 managed browser tests, Ruff, typecheck and the production build passed on Linux.
 - Exact next task: owner reviews the pull request, enters the cache-write price of each saved cloud model, and tries the version on macOS.
 
+## 2026-12-27 — CF-181 cloud connections from key to answer
+
+- Owner asked to connect the APIs so that the product works. Followed the browser flow from pasting a key to the first answer. Work is on `claude/project-thread-aigtm5` from `main` at 6def9d4. No paid call and no real key.
+- Found: with only a cloud provider connected, Chat stayed in demo mode and Tasks on the local route, so a new key gave no real answer. Anthropic lists 20 models and Gemini 50 per page unless asked for more, and the limits of Anthropic and Groq models were not read. Gemini 3 and later refuse a second tool request without the signature of each call; the adapter dropped it, sent the call ID as the function name and reused IDs between turns.
+- A route that includes paid models is now selected without a click when nothing else is connected. The route, the data notice and the cap stay visible beside Send. The cap starts at 0.10 USD only if a monthly limit is set; otherwise the owner must enter one.
+- Gemini signatures are kept in memory only. After a restart, or beyond 2,048 calls, Google's documented stand-in value is sent. Signatures are not part of the token bound of a hold.
+- Sources read on 2026-12-27: Anthropic List Models, Gemini `models.list` and thought signatures (stored copies of 2026-11-02), Groq API reference.
+- Verification: 715 Python tests passed and 15 skipped (one after its expected address was widened for the OpenRouter key check); Ruff, typecheck and the production build passed. Browser tests: 49 of 54 passed in the full run, and the other 5 passed after corrections to the tests themselves. The real Anthropic and Gemini hosts refused an invalid key with the expected message. A simulated Anthropic answered through the real API and dashboard, with its cost recorded.
+- Checked on 2026-12-28 with an invalid key on the real servers: OpenAI, Groq, Anthropic and Gemini refuse it. OpenRouter and NVIDIA list their models without checking the key, so a wrong key looked accepted. OpenRouter keys are now checked at `GET /key` first; NVIDIA offers no check that was found, so setup says that the key is unchecked. No model was called.
+- Merged with `main` at 16996a3 (CF-183 and CF-184) on 2026-12-29: 781 Python tests passed and 15 skipped, run in three parts; Ruff, typecheck and the production build passed. CI then failed one browser test, because Tasks could be used before the model list had set its route; Tasks now waits for the list, and all 61 managed browser tests passed in one run. A second older test had the same dependence on models left by other tests, so it and the two Chat tests now set their own model list; all 61 passed again.
+- Exact next task: owner connects a real key and sends one capped message; then CF-182.
+
 ## 2026-12-28 — CF-183 videos from a topic
 
 - Owner asked for a section that makes a complete video from a picked topic with an open video model. Work is on `claude/project-thread-jjzfuj` from `main` at 6def9d4. No paid or hosted call.

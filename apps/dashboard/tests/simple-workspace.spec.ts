@@ -9,6 +9,9 @@ test("home offers a clear demo start and keeps research controls optional", asyn
       cost_micro_usd: { provider_reported: 0, price_estimated: 1500 },
     },
   } }));
+  // Other tests leave cloud models in the shared data, and the first route depends on the models.
+  await page.route("**/api/v1/models", route => route.fulfill({ json: { models: [{ id: "loc:a", provider: "loc", enabled: true,
+    synthetic: false, local: true, input_micro_usd_per_1k: 0, output_micro_usd_per_1k: 0 }] } }));
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("What do you want to do?");
   await expect(page.getByRole("heading", { name: "Saved tasks", exact: true })).toBeVisible();

@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 test("local chat persists context, receipts and content deletion", async ({ page }) => {
+  // Other tests leave cloud models in the shared data. With no model, Chat starts in demo.
+  await page.route("**/api/v1/models", route => route.fulfill({ json: { models: [] } }));
   await page.goto("/chat");
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await page.getByRole("textbox", { name: "Message", exact: true }).fill("Hello from a browser test");
@@ -27,6 +29,8 @@ test("local chat persists context, receipts and content deletion", async ({ page
 
 test("mobile chat shows live cap and handles disconnected API", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  // Other tests leave cloud models in the shared data. With no model, Chat starts in demo.
+  await page.route("**/api/v1/models", route => route.fulfill({ json: { models: [] } }));
   await page.goto("/chat");
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await page.getByRole("combobox", { name: "Where to run", exact: true }).selectOption("cloud_and_local");
