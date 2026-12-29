@@ -101,7 +101,7 @@ The first use downloads 354 MB once and checks it against a fixed SHA-256. It th
 
 ## Tested, and not tested yet
 
-Graphics, music, effects, the voice and free photos were tried as a whole on 2026-12-29: a GitHub test computer with an Apple M1 downloaded Chrome and the voice, found two CC0 photos on Openverse, and made a 20-second upright Full HD video in 197 seconds on 3 processors (`scripts/check_videos.py`, which CI runs on Linux and macOS). `qwen3.5:4b` planned three videos with these graphics on Linux. Pexels has only been tried with simulated answers, because that needs a key. The music was judged by measurement (loudness, peaks, loops), not by listening.
+Graphics, music, effects, the voice and free photos were tried as a whole on 2026-12-29: a GitHub test computer with an Apple M1 downloaded Chrome and the voice, found two CC0 photos on Openverse, and made a 20-second upright Full HD video in 134 seconds on 3 processors (197 in an earlier run) (`scripts/check_videos.py`, which CI runs on Linux and macOS). `qwen3.5:4b` planned three videos with these graphics on Linux. Pexels has only been tried with simulated answers, because that needs a key. The music was judged by measurement (loudness, peaks, loops), not by listening.
 
 Small local models state wrong facts with confidence. Read the script before you publish a video.
 

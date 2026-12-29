@@ -198,7 +198,7 @@
       now.scale *= 1 - 0.05 * left;
       now.x += (from.x ?? 0) * (1 - ease.out(clamp((t - first) / 0.6)));
       now.y += (from.y ?? 0) * (1 - ease.out(clamp((t - first) / 0.6)));
-      now.show *= clamp((t - first) / 0.3) * (0.3 + 0.7 * clamp(p * 3));
+      now.show *= clamp((t - first) / 0.3) * (0.62 + 0.38 * clamp(p * 3));
     });
   };
   /** The item that is being spoken about gets a border. */

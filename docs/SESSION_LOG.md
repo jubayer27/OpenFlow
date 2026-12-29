@@ -395,3 +395,14 @@
 - Not tried: the large model files, any real picture or clip, an NVIDIA card.
 - Verification: 773 Python tests passed and 15 skipped; 55 managed browser tests, Ruff, typecheck and the production build passed on Linux. CI also installs and starts the engine on macOS (`scripts/check_video_engine.py`).
 - Exact next task: press **Set up AI clips** on the owner's computer, make one 30-second video with Moving pictures, and note download time, time per picture and faults.
+
+## 2026-12-29 — CF-185 professional videos: graphics, photos, music, effects
+
+- Owner said the videos were only text and a simple voice, and asked for graphics, motion, visuals and sound effects. Their Mac (Apple M5, 16 GB) cannot be expected to run the AI video models, so the look no longer depends on them.
+- Added: `computeflow/video/browser.py` (pinned headless Chrome over pipes), `stage/` (the page that draws), `direct.py` (choice, checks, timing), `symbols.py`, `stock.py`, `sound.py`, `sounds/`, and the two scripts that build the pictures and the sounds. The Pillow text cards are gone; old projects open as graphics.
+- The writing model now plans the graphic, the search words and the mood. A number that the line does not say is never shown.
+- Tried with `qwen3.5:4b` in Ollama on Linux: three topics planned and rendered. Its scripts contained doubtful health claims, so the guide says to read the script.
+- CI made a 20-second video with the real voice and two CC0 photos found on Openverse: 134 s and, in an earlier run, 197 s on an Apple M1 (3 processors), 98 s on Linux (4 processors).
+- Not tried: the owner's Mac, a live Pexels search, listening to the music, AI clips with real weights.
+- Verification on CI at 350fe21: 813 Python tests passed and 15 skipped; 56 managed browser tests; Ruff, typecheck and the production build.
+- Exact next task: update OpenFlow on the owner's Mac, make one video there, and ask how it looks and sounds. Candidates after that: AI pictures that fit 16 GB of memory (FLUX.2 Klein 4B in 4 bits through mflux), and a more natural voice.
