@@ -62,7 +62,7 @@ With the launcher stopped, create and restore the paired backup using the actual
 ./openflow --data-dir "$HOME/OpenFlow restored"
 ```
 
-Use new destination directories. The backup includes the key in an owner-only folder. Keep that folder on private encrypted storage. Delete one conversation from **History and privacy** in Chat, or every chat, task, answer and workflow file at once from **Settings**. Costs, connections and settings remain, and older backups still contain previous content.
+Use new destination directories. The backup includes the key in an owner-only folder. It does not include the `Videos` folder; copy that folder yourself. Keep that folder on private encrypted storage. Delete one conversation from **History and privacy** in Chat, or every chat, task, video, answer and workflow file at once from **Settings**. Costs, connections and settings remain, and older backups still contain previous content.
 
 **Connections** can delete a provider together with its saved key. Its name and prices stay on record so that earlier costs remain explained.
 

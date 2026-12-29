@@ -32,6 +32,9 @@ jobs:
         with:
           node-version: "24"
       - run: python3 scripts/check_first_start.py
+      # Without a graphics card the engine cannot start on the Linux runner.
+      - if: runner.os == 'macOS'
+        run: .venv/bin/python scripts/check_video_engine.py
   dashboard:
     runs-on: ubuntu-latest
     steps:
