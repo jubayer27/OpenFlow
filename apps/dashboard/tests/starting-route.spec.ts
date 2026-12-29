@@ -38,3 +38,16 @@ test("NVIDIA setup says that the key was not checked", async ({ page }) => {
   await page.getByRole("button", { name: "Find models" }).click();
   await expect(page.getByText("NVIDIA lists its models without checking the key.", { exact: false })).toBeVisible();
 });
+
+test("a task waits for the model list before it can run", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/v1/models", async route => { await held; await route.fulfill({ json: { models: [free] } }); });
+  await page.goto("/playground");
+  await page.getByLabel("Your task").fill("Plan my day.");
+  const run = page.getByRole("button", { name: "Run task", exact: true });
+  await expect(run).toBeDisabled();
+  release();
+  await expect(run).toBeEnabled();
+  await expect(page.getByLabel("Model routing")).toHaveValue("zero_price");
+});

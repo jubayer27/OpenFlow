@@ -375,7 +375,7 @@
 - Sources read on 2026-12-27: Anthropic List Models, Gemini `models.list` and thought signatures (stored copies of 2026-11-02), Groq API reference.
 - Verification: 715 Python tests passed and 15 skipped (one after its expected address was widened for the OpenRouter key check); Ruff, typecheck and the production build passed. Browser tests: 49 of 54 passed in the full run, and the other 5 passed after corrections to the tests themselves. The real Anthropic and Gemini hosts refused an invalid key with the expected message. A simulated Anthropic answered through the real API and dashboard, with its cost recorded.
 - Checked on 2026-12-28 with an invalid key on the real servers: OpenAI, Groq, Anthropic and Gemini refuse it. OpenRouter and NVIDIA list their models without checking the key, so a wrong key looked accepted. OpenRouter keys are now checked at `GET /key` first; NVIDIA offers no check that was found, so setup says that the key is unchecked. No model was called.
-- Merged with `main` at 16996a3 (CF-183 and CF-184) on 2026-12-29: 781 Python tests passed and 15 skipped, run in three parts; all 60 managed browser tests passed in one run; Ruff, typecheck and the production build passed.
+- Merged with `main` at 16996a3 (CF-183 and CF-184) on 2026-12-29: 781 Python tests passed and 15 skipped, run in three parts; Ruff, typecheck and the production build passed. CI then failed one browser test, because Tasks could be used before the model list had set its route; Tasks now waits for the list, and all 61 managed browser tests passed in one run.
 - Exact next task: owner connects a real key and sends one capped message; then CF-182.
 
 ## 2026-12-28 — CF-183 videos from a topic

@@ -76,6 +76,8 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
   const [cap, setCap] = useState("0");
   const start = useRef<StartingRoute>({ scope: "local", cap: "0" });
   const routeTouched = useRef(demo);
+  // Until the model list arrives, a task could run on a different route than the one shown next.
+  const [routeReady, setRouteReady] = useState(demo);
   const [allowCloudFiles, setAllowCloudFiles] = useState(false);
   const [adaptive, setAdaptive] = useState(false);
   const [busy, setBusy] = useState(!!initialTaskId);
@@ -93,7 +95,7 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
   const canResumePlan = latestPlan && !task?.turns.some(turn =>
     turn.task?.plan_turn_id === latestPlan.id && turn.result?.status === "completed" && turn.result.answer);
   const pending = task?.turns.some(turn => !turn.result && turn.status !== "failed");
-  const canSubmit = !busy && !pending && !retry && !!content.trim() &&
+  const canSubmit = routeReady && !busy && !pending && !retry && !!content.trim() &&
     (!usesPaid || paidCapValid) && (!cloudFiles || allowCloudFiles) && (route !== "demo" || !files.length);
 
   async function refreshList() {
@@ -120,7 +122,7 @@ export default function TaskWorkspace({ initialTaskId, demo = false }: { initial
       if (!found) return;
       start.current = found;
       if (!routeTouched.current) { setRoute(found.scope); setCap(found.cap); }
-    }).catch(() => { /* The local route stays selected, and running a task reports the problem. */ });
+    }).catch(() => { /* The local route stays selected, and running a task reports the problem. */ }).finally(() => setRouteReady(true));
     if (!initialTaskId) return;
     let active = true;
     api<Thread>(`/v1/conversations/${initialTaskId}`)
