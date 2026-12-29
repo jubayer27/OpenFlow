@@ -161,7 +161,7 @@ test("AI clips are set up with one button that shows what fits", async ({ page }
     job = { status: "running", percent: 12, message: "Downloading model file 1 of 6, 4.1 of 34.1 GB" };
     return route.fulfill({ status: 202, json: { started: true } }); });
   await page.goto("/videos");
-  await page.getByText("AI clips: not set up").click();
+  await page.getByText("AI clips, optional: not set up").click();
   await expect(page.getByText("NVIDIA GeForce RTX 3060 with 12 GB")).toBeVisible();
   await expect(page.getByRole("radio", { name: /Video clips.*Recommended/ })).toBeChecked();
   await page.getByRole("radio", { name: /Best video clips.*May not fit/ }).check();

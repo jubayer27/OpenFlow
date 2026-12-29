@@ -307,7 +307,7 @@ def _scene(
         like = asset is not None and asset.kind == "image" and asset.role != "logo"
         return Scene(**base, visual="generate", asset_id=asset.id if like else None)
     if show in GRAPHICS:
-        graphic = direct.checked(_graphic(item, GRAPHICS[show]), heading or narration, script)
+        graphic = direct.checked(_graphic(item, GRAPHICS[show]), heading or narration, script, narration)
         if graphic:
             return Scene(**base, visual="graphic", graphic=graphic)
     return None
@@ -388,6 +388,9 @@ def read_scenes(
         if direct.spoken(narration) - direct.spoken(script):
             continue
         if not narration and not _text(item.get("heading"), 90):
+            continue
+        # A silent scene behind the last words only makes sense as the closing scene.
+        if not narration and after == len(lines) and lines and _text(item.get("show"), 20) != "closing":
             continue
         scene = _scene(item, narration, labels, means, script, added=True)
         if scene:

@@ -17,8 +17,9 @@ _OPENERS = re.compile(
     r"^(?:and|but|so|then|now|because|also|next|first|second|third|finally|however|that means|"
     r"in fact|remember|just)\b[,:]?\s+", re.IGNORECASE)
 _UNFINISHED = re.compile(
-    r"an?|the|of|to|in|on|for|and|or|with|your|his|her|its|their|our|my|is|are|at|by|from|as|that|within|about|than|only|"
+    r"an?|the|of|to|in|on|for|and|or|with|your|his|her|its|their|our|my|is|are|at|by|from|as|that|within|about|than|only|instead|"
     r"every|per|more|into|this|these|no|not|can|will", re.IGNORECASE)
+_JOINT = re.compile(r"to|with|for|in|of|over|from|at|by|on|into|within", re.IGNORECASE)
 _NUMBERS = {
     word: str(n) for n, word in enumerate(
         re.findall(r"\w+", "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
@@ -80,6 +81,10 @@ def headline(text: str, limit: int = 7) -> str:
             if 2 <= len(head := re.split(cut, first)[0].split()) <= limit:
                 parts = head
                 break
+        else:
+            # "These small habits add up to real" ends better before its last "to".
+            joints = [n for n, word in enumerate(parts) if n >= 3 and _JOINT.fullmatch(word)]
+            parts = parts[: joints[-1]] if joints else parts
         while len(parts) > 2 and _UNFINISHED.fullmatch(parts[-1].strip(",")):
             parts.pop()
     title = " ".join(parts).rstrip(",;:.。।—–- ")
@@ -157,13 +162,13 @@ def unsaid(text: str, script: str, rows: int = 0) -> bool:
     return bool(spoken(text) - spoken(script) - {str(rows), "1"})
 
 
-def checked(graphic: Graphic, heading: str, script: str) -> Graphic | None:
+def checked(graphic: Graphic, heading: str, script: str, line: str = "") -> Graphic | None:
     """A model's choice, repaired where possible, or None when it cannot be shown."""
     known = spoken(script)
     items = [item for item in graphic.items if item.text.strip() and not unsaid(item.text, script)]
     kind = graphic.kind
     if kind == "number":
-        return graphic.model_copy(update={"items": []}) if _true(graphic.value, known) else None
+        return graphic.model_copy(update={"items": []}) if _true(graphic.value, spoken(line) if line else known) else None
     if kind == "bars":
         items = [item for item in items if _true(item.value, known)]
         if len(items) < 2:
@@ -213,12 +218,18 @@ def colors(accent: tuple[int, int, int]) -> dict[str, str]:
     }
 
 
-def _symbol(wanted: str, text: str, used: set[str]) -> str:
+def _symbol(wanted: str, text: str, used: set[str], seen: set[str] | None = None) -> str:
     """The symbol that a scene names, by its ID or by a word, or the best one for its text."""
     found = wanted if symbols.exists(wanted) else None
-    found = found or (symbols.find(wanted, exact=True, used=used) if wanted else None)
-    found = found or symbols.find(text, used=used) or ""
+    if found is None and wanted:
+        found = symbols.find(wanted, exact=True, used=used)
+    elif found and seen and found in seen:
+        # OpenFlow chose this one itself for an earlier scene too, so another one may fit.
+        found = symbols.find(text, used=used | seen) or found
+    found = found or symbols.find(text, used=used | (seen or set())) or symbols.find(text, used=used) or ""
     used.add(found)
+    if seen is not None:
+        seen.add(found)
     return found
 
 
@@ -250,8 +261,13 @@ def cues(items: list[str], words: list[Word], seconds: float) -> list[float]:
     return result
 
 
-def draw(scene: Scene, graphic: Graphic, words: list[Word], seconds: float) -> dict:
-    """The part of the page's data that depends on the kind of graphic."""
+def draw(
+    scene: Scene, graphic: Graphic, words: list[Word], seconds: float, seen: set[str] | None = None
+) -> dict:
+    """The part of the page's data that depends on the kind of graphic.
+
+    `seen` collects the main symbols of a video, so that its scenes do not repeat one.
+    """
     text = f"{scene.heading} {scene.narration}".strip()
     used: set[str] = set()
     kind, title = graphic.kind, scene.heading
@@ -260,7 +276,8 @@ def draw(scene: Scene, graphic: Graphic, words: list[Word], seconds: float) -> d
         return {**data, "title": scene.narration or title}
     if kind in ("title", "object", "closing"):
         data["title"] = title or headline(scene.narration)
-    icon = _symbol(graphic.icon, scene.narration or title, used)
+    # The heading names the subject of an illustrated object. Elsewhere the whole line does.
+    icon = _symbol(graphic.icon, text if kind == "object" else scene.narration or title, used, seen)
     if icon:
         data["icon"] = symbols.drawing(icon)
     elif kind in ("object", "closing"):
@@ -293,9 +310,11 @@ def draw(scene: Scene, graphic: Graphic, words: list[Word], seconds: float) -> d
                 row |= {"value": float(number.replace(",", "")), "shown": number, "prefix": before,
                         "suffix": after}
             else:
-                plain = "check-circle" if kind != "compare" or graphic.better in (n, None) else "x-circle"
-                found = _symbol(item.icon, item.text, used) or f"icon:{plain}"
-                row["icon"] = symbols.drawing(found)
+                plain = "icon:check-circle" if kind != "compare" or graphic.better == n else "icon:x-circle"
+                if kind == "compare" and graphic.better is None:
+                    plain = ""  # nobody wins, so there is nothing to tick
+                if found := _symbol(item.icon, item.text, used) or plain:
+                    row["icon"] = symbols.drawing(found)
             rows.append(row)
         data["items"] = rows
         if graphic.better is not None:

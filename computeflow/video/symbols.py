@@ -31,6 +31,7 @@ three through thumb time times to today together too try turn two under until up
 usually very want was watch way ways we well went were what when where whether which while who whole
 why will with within without wonder word work would wrong year years yes yet you your zero three four
 five six seven eight nine ten eleven twelve twenty thirty forty fifty sixty seventy eighty ninety
+check stick choice brand strict board function properly expensive generic
 fresh clean closed wait bad real true false full empty new cheap taste own quick fast
 hundred thousand million billion percent
 """))
@@ -67,7 +68,7 @@ _ALSO = {
     "phone": "mobile", "alarm": "alarm clock", "temperature": "thermometer", "food": "hamburger",
     "glass": "tumbler", "friend": "handshake", "doctor": "stethoscope", "muscle": "biceps",
     "coffee": "beverage", "lock": "locked", "money": "money bag", "heart": "red heart",
-    "garden": "potted plant", "plant": "potted plant", "seed": "seedling", "sprout": "seedling", "wildflower": "blossom",
+    "garden": "potted plant", "grocery": "shopping cart", "groceries": "shopping cart", "fridge": "ice", "plant": "potted plant", "seed": "seedling", "sprout": "seedling", "wildflower": "blossom",
     "tree": "deciduous tree", "clock": "alarm clock", "dark": "moon", "ship": "rocket", "electricity": "voltage", "sugar": "candy",
     "win": "trophy", "winner": "trophy", "winter": "snowflake", "world": "globe", "write": "memo",
 }

@@ -1044,7 +1044,7 @@ class VideoService:
             if take.found is None and take.how == "stock":
                 take.how = "graphic"
 
-    def _spec(self, project: Project, take: Take, last: bool) -> dict:
+    def _spec(self, project: Project, take: Take, last: bool, seen: set[str]) -> dict:
         """Everything the page needs to draw a scene, except for pictures."""
         scene, style, seconds = take.scene, project.style, take.seconds
         words = [(w, round(a, 3), round(b, 3)) for w, a, b in take.words]
@@ -1058,7 +1058,7 @@ class VideoService:
             if graphic.kind != "quote" and not heading and not graphic.items:
                 heading = direct.headline(scene.narration)
             shown = scene.model_copy(update={"heading": heading})
-            data = direct.draw(shown, graphic, words, seconds)
+            data = direct.draw(shown, graphic, words, seconds, seen)
         else:
             data = {"kind": "media", "title": scene.heading}
         same = " ".join(direct.symbols.tokens(data["title"])) == " ".join(direct.symbols.tokens(scene.narration))
@@ -1085,9 +1085,10 @@ class VideoService:
             (a for a in reversed(project.assets) if a.role == "logo" and a.kind == "image"), None
         ) if project.style.show_logo else None
         todo: queue.SimpleQueue[Take] = queue.SimpleQueue()
+        seen: set[str] = set()
         count = 0
         for take in takes:
-            take.drawing = self._spec(project, take, take.index == len(takes) - 1)
+            take.drawing = self._spec(project, take, take.index == len(takes) - 1, seen)
             mark = logo if logo and not (take.asset and take.asset.id == logo.id) else None
             take.key = fingerprint(
                 LOOK, size, tail, take.drawing, take.how, take.clip and take.clip.name,

@@ -90,6 +90,13 @@ def test_rows_appear_when_their_words_are_spoken():
     assert even == sorted(even) and even[-1] < 3.1
 
 
+def test_scenes_do_not_repeat_the_same_picture():
+    seen: set[str] = set()
+    for line in ("Bees sleep too.", "You sleep in a bed."):
+        direct.draw(Scene(narration=line), direct.graphic_for(line, 1, 5)[1], [], 3, seen)
+    assert len(seen) == 2
+
+
 def test_music_follows_the_subject():
     assert direct.mood_for("warm and friendly", "Tea") == "calm"
     assert direct.mood_for("clear and friendly", "How a scam works") == "serious"
@@ -155,6 +162,26 @@ def test_a_model_plan_is_used_and_repaired():
     # Without the free libraries the same line gets a graphic.
     offline, _, _ = script.read_scenes(answer, make_project(), lines, False)
     assert offline[2].visual == "graphic"
+
+
+def test_a_plan_does_not_drift_from_the_line():
+    lines = ["You think you need eight hours.", "Your brain can wake up.", "So sleep well."]
+    answer = json.dumps({"scenes": [
+        {"n": 2, "show": "number", "value": "8 hours"}, {"n": 3, "show": "closing", "heading": "Sleep well"},
+    ], "extra": [{"after": 3, "show": "title", "heading": "Smart tips"}]})
+    scenes, _, _ = script.read_scenes(answer, make_project(), lines, False)
+    # The figure belongs to the first line, and nothing silent follows the last one.
+    assert len(scenes) == 3 and scenes[1].graphic.kind != "number"
+
+
+@pytest.mark.parametrize(("line", "title"), [
+    ("These small habits add up to real savings over time so try them today.", "These small habits add up"),
+    ("Always buy generic brands instead of the expensive labels you see.", "Always buy generic brands"),
+    ("You can help by planting wildflowers in your garden.", "You can help by planting wildflowers"),
+    ("Bees dance.", "Bees dance"),
+])
+def test_headings_end_where_a_thought_ends(line, title):
+    assert direct.headline(line) == title
 
 
 def test_the_prompt_only_offers_what_can_be_made():

@@ -316,7 +316,7 @@
       scene.items.slice(0, 2).forEach((item, n) => {
         const good = scene.better === n;
         const card = make(box, "div", `panel ${good ? "good" : scene.better === undefined ? "" : "less"}`);
-        tile(card, item.icon);
+        if (item.icon) tile(card, item.icon);
         make(card, "div", "", item.text);
         reveal(card, n, { x: n ? 9 : -9 });
       });

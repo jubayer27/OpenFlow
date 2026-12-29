@@ -52,7 +52,7 @@ export default function ClipSetup({ tools, onChanged, refresh, fail, open }: { t
 
   const name = setup.computer.name.replace(/^(cuda:\d+|mps)\s*/i, "") || "This computer";
   return <details className="card padded video-setup" open={open || running || undefined}>
-    <summary>AI clips: {running ? "being set up" : makes ? `ready, ${CHOICES[makes][2]}` : "not set up"}</summary>
+    <summary>AI clips, optional: {running ? "being set up" : makes ? `ready, ${CHOICES[makes][2]}` : "not set up"}</summary>
     {running ? <div className="video-progress"><progress max={100} value={setup.job!.percent} aria-label="Setup progress" />
       <p role="status">{setup.job!.message}</p>
       <p className="small-copy">You can use OpenFlow in the meantime. Keep it open until this is done.</p>
