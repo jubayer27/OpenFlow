@@ -81,4 +81,4 @@ The first use downloads 354 MB once and checks it against a fixed SHA-256. It th
 
 ## Not tested yet
 
-The automatic setup installed and started the real ComfyUI on Linux, and downloads were tested against a stand-in server, because huggingface.co could not be reached. The Wan and FLUX.2 Klein weights, and a real judge, have not been run with OpenFlow, because no graphics card was available. A real ComfyUI 0.50.0 accepted all five clip job types and the picture job and returned a clip from a job that needs no model. Speed and picture quality on real hardware are therefore unmeasured.
+The automatic setup installed and started the real ComfyUI on Linux and on an Apple M1 test computer, where it also downloaded and checked one real model file (336 MB). The Wan and FLUX.2 Klein weights, and a real judge, have not been run with OpenFlow, because no graphics card was available. A real ComfyUI 0.50.0 accepted all five clip job types and the picture job and returned a clip from a job that needs no model. Speed and picture quality on real hardware are therefore unmeasured.

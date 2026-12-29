@@ -391,6 +391,7 @@
 - Added `computeflow/video/setup.py` (hardware check, own ComfyUI 0.50.0, checked and resumable downloads), the quality "Moving pictures", smaller clips and FP16/BF16 files for Macs, `/v1/video-brand`, and the new start page.
 - Tried on Linux: the button installed the real ComfyUI and its packages; the engine started in 18 s with the processor option and stopped cleanly. The model download then failed as expected, because huggingface.co is blocked here, and the page said how to go on.
 - File sizes and SHA-256 values were read from the file lists on huggingface.co, and nine of them again from the single file pages.
-- Not tried: a real model download, any real picture or clip, an NVIDIA card.
+- Tried in CI on an Apple M1 (7 GB): installed in 15 s, started in 20 s with Apple graphics, and `flux2-vae.safetensors` came from huggingface.co and matched its hash.
+- Not tried: the large model files, any real picture or clip, an NVIDIA card.
 - Verification: 773 Python tests passed and 15 skipped; 55 managed browser tests, Ruff, typecheck and the production build passed on Linux. CI also installs and starts the engine on macOS (`scripts/check_video_engine.py`).
 - Exact next task: press **Set up AI clips** on the owner's computer, make one 30-second video with Moving pictures, and note download time, time per picture and faults.
