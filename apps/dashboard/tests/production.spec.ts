@@ -61,7 +61,7 @@ test("all saved content can be deleted from settings", async ({ page }) => {
     return route.fulfill({ json: { deleted: true, conversations: 2, compacted: true } });
   });
   await page.goto("/settings");
-  await page.getByRole("button", { name: "Delete all chats, tasks, videos and results" }).click();
+  await page.getByRole("button", { name: "Delete all chats, tasks and results" }).click();
   await expect(page.getByText("This cannot be undone.", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Delete everything" }).click();
   await expect(page.getByText("Deleted. 2 saved conversations were removed.")).toBeVisible();

@@ -406,3 +406,11 @@
 - Not tried: the owner's Mac, a live Pexels search, listening to the music, AI clips with real weights.
 - Verification on CI at 350fe21: 813 Python tests passed and 15 skipped; 56 managed browser tests; Ruff, typecheck and the production build.
 - Exact next task: update OpenFlow on the owner's Mac, make one video there, and ask how it looks and sounds. Candidates after that: AI pictures that fit 16 GB of memory (FLUX.2 Klein 4B in 4 bits through mflux), and a more natural voice.
+
+## 2026-12-29 — CF-186 Videos page removed
+
+- Owner decision: "the codebase is wrong, i don't want in openflow, i want it in the UGCV project", and yes to removing the section from OpenFlow once it works in UGCV. It was built here by a wrong reading of "our system".
+- Removed: the page, `/v1/videos` and its related routes, `computeflow/video/`, its scripts, tests, CI steps, guide and the packages Pillow, NumPy, imageio-ffmpeg and kokoro-onnx. Everything outside `docs/` is identical to 6def9d4, the last commit before CF-183. The last version with videos is 2db9ea5.
+- Kept: the owner's `Videos` data folder. No code reads, changes or deletes it now; `LOCAL_HOSTING.md` says what is in it.
+- Verification on Linux: 707 Python tests passed and 15 skipped (the same numbers as before CF-183); Ruff, typecheck and the production build passed. The browser tests run in CI.
+- Exact next task: owner updates OpenFlow on the Mac, then decides about pull request 4 (CF-181), which was also meant for UGCV.

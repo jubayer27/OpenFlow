@@ -62,7 +62,9 @@ With the launcher stopped, create and restore the paired backup using the actual
 ./openflow --data-dir "$HOME/OpenFlow restored"
 ```
 
-Use new destination directories. The backup includes the key in an owner-only folder. It does not include the `Videos` folder; copy that folder yourself. Keep that folder on private encrypted storage. Delete one conversation from **History and privacy** in Chat, or every chat, task, video, answer and workflow file at once from **Settings**. Costs, connections and settings remain, and older backups still contain previous content.
+Use new destination directories. The backup includes the key in an owner-only folder. Keep that folder on private encrypted storage. Delete one conversation from **History and privacy** in Chat, or every chat, task, answer and workflow file at once from **Settings**. Costs, connections and settings remain, and older backups still contain previous content.
+
+OpenFlow had a Videos page for a short time in December 2026. Videos made with it are still in the `Videos` folder of the data folder, beside the key, each as `video.mp4` in its own project folder. OpenFlow no longer reads that folder, does not back it up, and does not remove it with the other saved data. Its `engine`, `voice` and `browser` folders hold only downloaded tools, and `pexels.key` is your Pexels key if you saved one. Copy what you want to keep, then delete the folder yourself.
 
 **Connections** can delete a provider together with its saved key. Its name and prices stay on record so that earlier costs remain explained.
 
