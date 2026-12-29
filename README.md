@@ -29,7 +29,6 @@ The first visit opens a short setup that you can skip and reopen from Settings:
 | --- | --- |
 | Chat | Ask questions and keep conversations |
 | Tasks | Work with chosen files and review each edit before it is applied |
-| Videos | Turn a topic, a script and your files into a finished video ([guide](docs/VIDEO_STUDIO.md)) |
 | Agent | Explore a local project |
 | Results | See the answer, model, tokens and cost of each request |
 | Connections | Manage local models and cloud providers |
@@ -49,7 +48,6 @@ Every model call reserves its worst-case tokens and cost before it is sent. When
 | Planning and routing | `computeflow/planner.py`, `computeflow/task_router.py` |
 | Providers and local models | `computeflow/live_provider.py`, `computeflow/connections.py` |
 | Workflows and budget proxy | `computeflow/dag.py`, `computeflow/workflow_proxy.py` |
-| Videos | `computeflow/video/` |
 | Dashboard | `apps/dashboard/` |
 
 OpenFlow is also a research project. This repository does not include the unpublished study records or trained routing weights. Without those weights, the **Verify & adapt** option uses built-in defaults, and tests that check study records are skipped. Routing choices are estimates, and the quality of general chat answers has not been validated.

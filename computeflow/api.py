@@ -1,19 +1,15 @@
 """Local research API with persisted request inspection and live trace events."""
 
 import asyncio
-import base64
 import hashlib
 import json
 import os
-import re
 import secrets
-from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 from functools import lru_cache
-from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
@@ -45,13 +41,10 @@ from computeflow.contracts import (
     AccountingMode,
     ChatCompletionRequest,
     ChatComputeOptions,
-    ChatMessage,
     ComputeBudget,
-    ContentPart,
     ExecuteRequest,
     ExecuteResult,
     ExperimentConfig,
-    ImageUrlSpec,
     ModelDescriptor,
     PolicyConfig,
     Usage,
@@ -84,10 +77,6 @@ from computeflow.storage import Store
 from computeflow.task_files import StaleFile, TaskFiles, task_edit, workspace_context
 from computeflow.task_router import analyze
 from computeflow.v11_router import advise_routing_regime, v11_routing_evidence
-from computeflow.video.routes import Answer as VideoAnswer
-from computeflow.video.routes import build_router as build_video_router
-from computeflow.video.studio import Busy as VideoBusy
-from computeflow.video.studio import VideoService
 from computeflow.workflow_proxy import WorkflowProxy, is_priced, stream_tool_calls
 
 
@@ -134,11 +123,6 @@ def get_experiments() -> ExperimentService:
     return ExperimentService(get_store(), get_service())
 
 
-@lru_cache
-def get_videos() -> VideoService:
-    return VideoService()
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     store = get_store()
@@ -147,10 +131,7 @@ async def lifespan(app: FastAPI):
         store.recover_interrupted()
         get_allowance().mark_interrupted()
         ensure_defaults(store)
-        get_videos().store.recover()
         yield
-        await get_videos().shutdown()
-        get_videos.cache_clear()
         await get_workflows().shutdown()
         await get_experiments().shutdown()
         await get_service().shutdown()
@@ -180,8 +161,6 @@ def require_auth(request: Request, authorization: str | None = Header(default=No
 
 # One message may hold 16 images of 2.8 MB each.
 MAX_BODY_BYTES = 50_000_000
-# Files for a video go straight to disk, and their route counts them itself.
-VIDEO_UPLOAD_PATH = re.compile(r"/v1/videos/[^/]+/assets")
 
 
 class BodyLimit:
@@ -192,7 +171,7 @@ class BodyLimit:
         self.limit = limit
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or VIDEO_UPLOAD_PATH.fullmatch(scope["path"]):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         received = 0
@@ -866,73 +845,6 @@ async def chat_completions_endpoint(
     )
 
 
-def sees_pictures(model_id: str) -> bool:
-    """Refuse a checking model that cannot see. The answer says whether it runs here."""
-    store = get_store()
-    model = next((m for m in catalog(store, "live") if m.id == model_id and m.enabled), None)
-    if model is None or not model.supports_vision:
-        raise HTTPException(422, "Choose a connected model that can see pictures")
-    return any(p["id"] == model.provider and p["local"] for p in list_connections(store))
-
-
-async def ask_for_video(
-    prompt: str, max_tokens: int, model_id: str, usd_cap: Decimal, pictures: Sequence[Path] = ()
-) -> VideoAnswer:
-    """One answer from one chosen model, under the same holds and limits as a chat message."""
-    store = get_store()
-    model = next((m for m in catalog(store, "live") if m.id == model_id and m.enabled), None)
-    if model is None:
-        raise HTTPException(422, "Choose a connected model")
-    local = {provider["id"] for provider in list_connections(store) if provider["local"]}
-    paid = bool(model.input_micro_usd_per_1k or model.output_micro_usd_per_1k)
-    if model.provider in local:
-        scope = "local"
-    else:
-        scope = "cloud_and_local" if paid else "zero_price"
-    if scope == "cloud_and_local" and usd_cap <= 0:
-        raise HTTPException(422, "Set a spending limit for this step before using a paid model")
-    content: str | list[ContentPart] = prompt
-    if pictures:
-        content = [ContentPart(type="text", text=prompt)]
-        for path in pictures:
-            data = base64.b64encode(path.read_bytes()).decode()
-            image = ImageUrlSpec(url=f"data:image/jpeg;base64,{data}")
-            content.append(ContentPart(type="image_url", image_url=image))
-    response = await chat_completions_endpoint(
-        ChatCompletionRequest(
-            model=model_id,
-            messages=[ChatMessage(role="user", content=content)],
-            max_tokens=min(max_tokens, model.output_limit, 32_768),
-            computeflow=ChatComputeOptions(
-                mode="live",
-                provider_scope=scope,
-                routing_priority="cost",
-                max_cost_usd=usd_cap if scope == "cloud_and_local" else Decimal(0),
-                max_model_calls=1,
-                # The dashboard gives up on an answer after five minutes.
-                max_latency_ms=270_000,
-            ),
-        ),
-        None,
-    )
-    answer = response["choices"][0]["message"]["content"]
-    if response["computeflow"]["status"] != "completed" or not answer.strip():
-        if response["computeflow"]["status"] == "provider_failed":
-            message = "The model could not be reached or gave no usable answer. Check it in Connections."
-        elif response["computeflow"]["stop_reason"] == "no_feasible_action":
-            raise HTTPException(
-                502,
-                "This model cannot do this step within its spending limit and text size. "
-                "Raise the limit, shorten the text, or choose another model.",
-            )
-        else:
-            reason = str(response["computeflow"]["stop_reason"]).replace("_", " ")
-            message = f"The model did not finish its answer ({reason})."
-        raise HTTPException(502, f"{message} Then try again, or choose another model.")
-    cost = response["computeflow"]["cost_micro_usd"]
-    return VideoAnswer(answer, None if cost is None else Decimal(cost) / 1_000_000)
-
-
 def scoped_models(options: ChatComputeOptions) -> tuple[ModelDescriptor, ...]:
     """Catalog models a turn may use under its provider scope."""
     store = get_store()
@@ -1451,11 +1363,8 @@ class DeleteSavedData(BaseModel):
 @app.post("/v1/saved-data/delete")
 def delete_saved_data(_request: DeleteSavedData) -> dict:
     try:
-        if get_videos().busy:
-            raise saved_data.WorkInProgress("Wait for the video to finish, or stop it, then try again")
-        result = saved_data.delete_all(get_store(), get_workflows())
-        return {**result, "videos": get_videos().delete_all()}
-    except (saved_data.WorkInProgress, VideoBusy) as error:
+        return saved_data.delete_all(get_store(), get_workflows())
+    except saved_data.WorkInProgress as error:
         raise HTTPException(409, str(error)) from error
 
 
@@ -1905,6 +1814,3 @@ def tighten_allowance_hold(request: AllowanceTightenInput) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     return read_allowance()
-
-
-app.include_router(build_video_router(get_videos, ask_for_video, sees_pictures))
