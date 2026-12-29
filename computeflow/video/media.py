@@ -1,23 +1,20 @@
-"""Everything that draws or cuts: ffmpeg calls, text layers, and moving pictures.
+"""Everything that reads or cuts pictures, film and sound with ffmpeg and Pillow.
 
 The bundled ffmpeg is used instead of one on PATH, because its filters are then always the same.
-Text is drawn with Pillow, so captions do not depend on how ffmpeg was built.
 """
 
-import colorsys
 import math
 import re
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
 import imageio_ffmpeg
-from PIL import Image, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageCms, ImageOps
 
 from computeflow.video.engine import Cancelled
 from computeflow.video.voice import Word
@@ -26,20 +23,6 @@ FPS = 30
 SIZES = {"portrait": (1080, 1920), "landscape": (1920, 1080), "square": (1080, 1080)}
 MAX_PIXELS = 100_000_000
 IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "BMP", "TIFF", "GIF")
-FONT = Path(__file__).parent / "fonts/Poppins-Bold.ttf"
-# Fonts of the system for scripts that Poppins does not cover.
-SYSTEM_FONTS = (
-    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    "/Library/Fonts/Arial Unicode.ttf",
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    "/System/Library/Fonts/KohinoorBangla.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-    "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-)
 # Working files keep nearly all detail; only the finished video is compressed for sharing.
 WORKING = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12"]
 FINAL = ["-c:v", "libx264", "-preset", "medium", "-crf", "19", "-profile:v", "high"]
@@ -200,66 +183,8 @@ def normal_image(path: Path, target_base: Path) -> tuple[Path, int, int]:
     return target, *picture.size
 
 
-# --- text ---------------------------------------------------------------------------------
-
-
-@lru_cache(maxsize=64)
-def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(path, size)
-
-
-@lru_cache(maxsize=256)
-def _covers(path: str, characters: frozenset[str]) -> bool:
-    try:
-        font = _font(path, 24)
-    except OSError:
-        return False
-    missing = bytes(font.getmask("\U0010fffe"))
-    return all(bytes(font.getmask(c)) != missing for c in characters)
-
-
-def font_for(text: str, size: int) -> ImageFont.FreeTypeFont:
-    characters = frozenset(c for c in text if c.isalnum())
-    for path in (str(FONT), *SYSTEM_FONTS):
-        if _covers(path, characters):
-            return _font(path, size)
-    return _font(str(FONT), size)
-
-
 def rgb(value: str) -> tuple[int, int, int]:
     return tuple(int(value[i : i + 2], 16) for i in (1, 3, 5))
-
-
-def _mix(a, b, share: float) -> tuple[int, int, int]:
-    return tuple(round(x * (1 - share) + y * share) for x, y in zip(a, b, strict=True))
-
-
-def _light(color) -> float:
-    return (0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]) / 255
-
-
-def readable(accent) -> tuple[int, int, int]:
-    """The accent, made light enough for words on dark film."""
-    hue, light, full = colorsys.rgb_to_hls(*(c / 255 for c in accent))
-    while _light(accent) < 0.45 and light < 0.95:
-        light += 0.05
-        accent = tuple(round(c * 255) for c in colorsys.hls_to_rgb(hue, light, full))
-    return accent
-
-
-def wrap(text: str, font, width: int) -> list[str]:
-    lines: list[str] = []
-    for word in text.split():
-        # A single word wider than the picture is cut, as in languages without spaces.
-        while font.getlength(word) > width and len(word) > 1:
-            cut = max(1, int(len(word) * width / font.getlength(word)))
-            lines.append(word[:cut])
-            word = word[cut:]
-        if lines and font.getlength(f"{lines[-1]} {word}") <= width:
-            lines[-1] += " " + word
-        else:
-            lines.append(word)
-    return lines
 
 
 def caption_groups(words: list[Word], size: tuple[int, int]) -> list[list[Word]]:
@@ -280,230 +205,48 @@ def caption_groups(words: list[Word], size: tuple[int, int]) -> list[list[Word]]
     return groups
 
 
-def _caption(group: list[str], active: int, size, strip: int, accent) -> Image.Image:
-    layer = Image.new("RGBA", (size[0], strip))
-    draw = ImageDraw.Draw(layer)
-    points = round(min(size) * (0.066 if size[0] < size[1] else 0.056))
-    text = " ".join(group)
-    limit = round(size[0] * 0.86)
-    font = font_for(text, points)
-    if font.getlength(text) > limit * 1.9:
-        font = font_for(text, max(24, round(points * limit * 1.9 / font.getlength(text))))
-    space, rows, row, used = font.getlength(" "), [], [], 0.0
-    for index, word in enumerate(group):
-        wide = font.getlength(word)
-        if row and used + space + wide > limit:
-            rows.append((row, used))
-            row, used = [], 0.0
-        used += (space if row else 0) + wide
-        row.append((index, word, wide))
-    rows.append((row, used))
-    step = round(font.size * 1.22)
-    y = (strip - step * len(rows)) / 2
-    for row, used in rows:
-        x = (size[0] - used) / 2
-        for index, word, wide in row:
-            draw.text(
-                (x, y), word, font=font, fill=accent if index == active else (255, 255, 255),
-                stroke_width=max(3, round(font.size * 0.09)), stroke_fill=(8, 10, 14),
-            )
-            x += wide + space
-        y += step
-    return layer
-
-
-def captions(words: list[Word], seconds: float, size, accent, folder: Path) -> Path:
-    """Draw every caption state and list them with their lengths for ffmpeg."""
-    strip = round(min(size) * 0.24)
-    accent = readable(accent)
-    blank = folder / "blank.png"
-    Image.new("RGBA", (size[0], strip)).save(blank, compress_level=1)
-    states: list[tuple[int, Path]] = [(0, blank)]  # first frame, picture
+def captions(words: list[Word], seconds: float, size: tuple[int, int]) -> list[dict]:
+    """Groups of words, each with the time in which it is on screen."""
     groups = caption_groups(words, size)
-    for g, group in enumerate(groups):
-        for i, (_, start, _) in enumerate(group):
-            path = folder / f"c{g}_{i}.png"
-            _caption([w[0] for w in group], i, size, strip, accent).save(path, compress_level=1)
-            states.append((round(start * FPS), path))
+    shown = []
+    for n, group in enumerate(groups):
+        following = groups[n + 1][0][1] if n + 1 < len(groups) else seconds
         ends = group[-1][2]
-        following = groups[g + 1][0][1] if g + 1 < len(groups) else seconds
-        if following - ends > 0.6:
-            states.append((round((ends + 0.35) * FPS), blank))
-    total = round(seconds * FPS)
-    lines = ["ffconcat version 1.0"]
-    for (start, path), after in zip(states, [s[0] for s in states[1:]] + [total], strict=True):
-        if after > start:
-            lines += [f"file '{path.name}'", f"duration {(after - start) / FPS:.6f}"]
-    lines.append(f"file '{states[-1][1].name}'")
-    listing = folder / "captions.txt"
-    listing.write_text("\n".join(lines))
-    return listing
+        until = following if following - ends <= 0.6 else ends + 0.35
+        shown.append({"from": group[0][1], "until": until, "words": [[w, a] for w, a, _ in group]})
+    return shown
 
 
-def heading_layer(text: str, size, accent, *, card: bool, below: int = 0) -> tuple[Image.Image, int, int]:
-    """A heading and its position: large on a card, or a small label over film."""
-    width, height = size
-    if not card:
-        points = round(min(size) * 0.046)
-        font = font_for(text, points)
-        lines = wrap(text, font, round(width * 0.62))[:3]
-        pad, step = round(points * 0.42), round(points * 1.62)
-        wide = max(font.getlength(line) for line in lines)
-        layer = Image.new("RGBA", (round(wide) + pad * 2 + 2, step * len(lines)))
-        draw = ImageDraw.Draw(layer)
-        ink = (16, 18, 22) if _light(accent) > 0.36 else (255, 255, 255)
-        for n, line in enumerate(lines):
-            draw.rectangle(
-                (0, n * step, font.getlength(line) + pad * 2, (n + 1) * step - 1),
-                fill=(*accent, 255),
-            )
-            middle = n * step + step / 2
-            draw.text((pad, middle), line, font=font, fill=ink, anchor="lm")
-        return layer, round(width * 0.06), round(height * (0.09 if height > width else 0.08))
-    points = round(min(size) * 0.105)
-    limit = round(width * 0.84)
-    while True:
-        font = font_for(text, points)
-        lines = wrap(text, font, limit)
-        if len(lines) <= (5 if height > width else 3) or points < 40:
-            break
-        points = round(points * 0.9)
-    step = round(points * 1.16)
-    bar = round(points * 0.12)
-    layer = Image.new("RGBA", (limit + 8, bar * 5 + step * len(lines) + round(points * 0.3)))
-    draw = ImageDraw.Draw(layer)
-    draw.rectangle((0, 0, round(points * 1.1), bar), fill=(*readable(accent), 255))
-    for n, line in enumerate(lines):
-        draw.text((0, bar * 4 + n * step), line, font=font, fill=(255, 255, 255))
-    y = below or round(height * 0.43 - layer.height / 2)
-    return layer, round(width * 0.08), y
-
-
-def logo_layer(logo: Path, size, *, large: bool) -> tuple[Image.Image, int, int]:
-    """The owner's logo in the corner, or large on the closing card."""
-    with Image.open(logo) as opened:
-        picture = opened.convert("RGBA")
-    box = picture.getchannel("A").getbbox()
-    if box:
+def shown_picture(path: Path, target: Path, size: tuple[int, int]) -> tuple[bool, float]:
+    """A copy as large as the video needs. Returns whether it is cut out, and width / height."""
+    with Image.open(path) as opened:
+        clear = opened.mode in ("RGBA", "LA")
+        picture = opened.convert("RGBA" if clear else "RGB")
+    if clear and (box := picture.getchannel("A").getbbox()):
+        clear = box != (0, 0, *picture.size) or picture.getchannel("A").getextrema()[0] < 200
         picture = picture.crop(box)
-    short = min(size)
-    limit = (0.5, 0.26) if large else (0.17, 0.085)
-    ratio = min(short * limit[0] / picture.width, short * limit[1] / picture.height)
-    picture = picture.resize(
-        (max(1, round(picture.width * ratio)), max(1, round(picture.height * ratio))),
-        Image.Resampling.LANCZOS,
-    )
-    small = picture.copy()
+    shape = picture.width / picture.height
+    # Room for the camera move, and no more: Chrome would shrink a larger picture for every frame.
+    scale = min(1.0, 1.2 * max(size[0] / picture.width, size[1] / picture.height))
+    if scale < 1:
+        picture = picture.resize(
+            (max(1, round(picture.width * scale)), max(1, round(picture.height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+    picture.save(target, compress_level=1)
+    return clear, shape
+
+
+def dark(path: Path) -> bool:
+    """A dark, cut-out logo that would disappear on a dark background."""
+    with Image.open(path) as opened:
+        small = opened.convert("RGBA")
     small.thumbnail((48, 48))
     pixels = [p for p in small.get_flattened_data() if p[3] > 128]
-    see_through = len(pixels) < small.width * small.height * 0.97
-    if see_through and pixels and sum(_light(p) for p in pixels) / len(pixels) < 0.42:
-        # A dark logo would disappear on dark film.
-        pad = round(max(picture.size) * 0.09)
-        plate = Image.new("RGBA", (picture.width + pad * 2, picture.height + pad * 2))
-        ImageDraw.Draw(plate).rounded_rectangle(
-            (0, 0, plate.width - 1, plate.height - 1), pad, fill=(255, 255, 255, 240)
-        )
-        plate.alpha_composite(picture, (pad, pad))
-        picture = plate
-    width, height = size
-    if large:
-        return picture, round(width * 0.08), round(height * 0.24)
-    margin = round(width * 0.06)
-    return picture, width - margin - picture.width, round(
-        height * (0.09 if height > width else 0.08)
-    )
-
-
-# --- pictures -----------------------------------------------------------------------------
-
-
-def backdrop(size, accent, variant: int) -> Image.Image:
-    """A dark background in the owner's color, with a different shape for neighbouring scenes."""
-    width, height = size
-    base = _mix((13, 15, 20), accent, 0.10)
-    small = (max(2, width // 4), max(2, height // 4))
-    picture = Image.new("RGB", small, base)
-    glow = Image.new("L", small)
-    draw = ImageDraw.Draw(glow)
-    reach = max(small) * 0.42
-    x = small[0] * (0.95, 0.1, 0.8)[variant % 3]
-    y = small[1] * (0.12, 0.85, 0.95)[variant % 3]
-    draw.ellipse((x - reach, y - reach, x + reach, y + reach), fill=120)
-    glow = glow.filter(ImageFilter.GaussianBlur(reach * 0.55))
-    picture.paste(Image.new("RGB", small, _mix(base, accent, 0.62)), mask=glow)
-    picture = picture.resize(size, Image.Resampling.BICUBIC)
-    lines = Image.new("RGBA", size)
-    draw = ImageDraw.Draw(lines)
-    ink, thick = (*accent, 46), max(2, min(size) // 360)
-    if variant % 3 == 0:
-        for n in range(1, 5):
-            r = min(size) * 0.19 * n
-            draw.ellipse(
-                (width * 0.96 - r, height * 0.1 - r, width * 0.96 + r, height * 0.1 + r),
-                outline=ink, width=thick,
-            )
-    elif variant % 3 == 1:
-        gap = min(size) // 9
-        for n in range(-2, 5):
-            draw.line(
-                (-gap, height - gap * (n + 3), gap * (n + 4), height + gap), fill=ink, width=thick
-            )
-    else:
-        gap = min(size) // 16
-        for row in range(6):
-            for column in range(6):
-                cx, cy = width - gap * (column + 1.2), height - gap * (row + 1.2)
-                draw.ellipse((cx - 4, cy - 4, cx + 4, cy + 4), fill=ink)
-    picture.paste(lines, mask=lines.getchannel("A"))
-    return picture
-
-
-def canvas(path: Path, size, accent, variant: int, *, whole: bool = False) -> Image.Image:
-    """The picture slightly larger than the video, so that the camera has room to move."""
-    room = 1.16
-    big = (round(size[0] * room / 2) * 2, round(size[1] * room / 2) * 2)
-    with Image.open(path) as opened:
-        clear = opened.mode == "RGBA"
-        picture = opened.convert("RGBA" if clear else "RGB")
-    lost = 1 - min(
-        picture.width / picture.height / (big[0] / big[1]),
-        big[0] / big[1] / (picture.width / picture.height),
-    )
-    if not clear and not whole and lost < 0.45:
-        # People and products sit above the middle more often than below it.
-        return ImageOps.fit(picture, big, Image.Resampling.LANCZOS, centering=(0.5, 0.38))
-    if clear:
-        back = backdrop(big, accent, variant)
-        inner = (round(size[0] * 0.8), round(size[1] * 0.62))
-    else:
-        back = ImageOps.fit(picture, (big[0] // 8, big[1] // 8), Image.Resampling.BILINEAR)
-        back = back.filter(ImageFilter.GaussianBlur(9)).point(lambda v: round(v * 0.5))
-        back = back.resize(big, Image.Resampling.BICUBIC)
-        inner = (round(size[0] * 0.98), round(size[1] * 0.86))
-    front = ImageOps.contain(picture, inner, Image.Resampling.LANCZOS)
-    place = ((big[0] - front.width) // 2, (big[1] - front.height) // 2)
-    back.paste(front, place, front if clear else None)
-    return back
-
-
-def camera(picture: Image.Image, size, frames: int, move: int) -> Iterator[bytes]:
-    """A slow zoom or pan, positioned between pixels so that it does not shake."""
-    width, height = picture.size
-    spare_x, spare_y = width - size[0], height - size[1]
-    for n in range(frames):
-        t = n / max(1, frames - 1)
-        t = t * t * (3 - 2 * t) * 0.5 + t * 0.5
-        if move % 4 in (0, 1):
-            t = t if move % 4 == 0 else 1 - t
-            w, h = width - spare_x * t, height - spare_y * t
-            x, y = (width - w) / 2, (height - h) * 0.42
-        else:
-            t = t if move % 4 == 2 else 1 - t
-            w, h = size[0] + spare_x * 0.25, size[1] + spare_y * 0.25
-            x, y = (width - w) * t, (height - h) * 0.4
-        frame = picture.resize(size, Image.Resampling.BICUBIC, box=(x, y, x + w, y + h))
-        yield frame.tobytes()
+    if not pixels or len(pixels) >= small.width * small.height * 0.97:
+        return False
+    light = sum(0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2] for p in pixels) / len(pixels) / 255
+    return light < 0.42
 
 
 def film_filter(info: Info, size, *, crop: bool = False) -> str:

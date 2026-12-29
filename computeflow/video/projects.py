@@ -10,7 +10,7 @@ from threading import RLock
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PROJECT_ID = re.compile(r"vid-[a-f0-9]{32}")
 # The brand kit is a project without scenes: files and a style that new videos start with.
@@ -20,7 +20,12 @@ MAX_SCRIPT = 12_000
 
 Format = Literal["portrait", "landscape", "square"]
 Role = Literal["person", "logo", "product", "footage", "music", "other"]
-Visual = Literal["generate", "asset", "presenter", "card"]
+# "graphic" is drawn by OpenFlow, and "stock" is a free photo or film from the internet.
+Visual = Literal["generate", "asset", "presenter", "graphic", "stock"]
+Kind = Literal[
+    "title", "object", "points", "steps", "number", "bars", "compare", "quote", "closing"
+]
+Music = Literal["auto", "none", "upbeat", "calm", "inspiring", "serious", "energetic"]
 
 
 class Strict(BaseModel):
@@ -44,8 +49,12 @@ class Style(Strict):
     voice: str = Field(default="af_heart", max_length=40)
     captions: bool = True
     show_logo: bool = True
-    transition: Literal["fade", "slide", "cut"] = "fade"
-    music_volume: int = Field(default=18, ge=0, le=100)
+    theme: Literal["midnight", "clean", "vivid"] = "midnight"
+    transition: Literal["auto", "fade", "slide", "cut"] = "auto"
+    # The owner's own music file wins over these tracks.
+    music: Music = "auto"
+    music_volume: int = Field(default=22, ge=0, le=100)
+    effects_volume: int = Field(default=45, ge=0, le=100)
 
 
 class Asset(Strict):
@@ -61,11 +70,33 @@ class Asset(Strict):
     has_sound: bool = False
 
 
+class Item(Strict):
+    """One row of a list, one step, one side of a comparison, or one bar."""
+
+    text: str = Field(default="", max_length=80)
+    icon: str = Field(default="", max_length=60)
+    value: str = Field(default="", max_length=20)
+
+
+class Graphic(Strict):
+    """What a drawn scene shows. Its title is the heading of the scene."""
+
+    kind: Kind = "title"
+    icon: str = Field(default="", max_length=60)
+    value: str = Field(default="", max_length=20)
+    items: list[Item] = Field(default_factory=list, max_length=5)
+    # In a comparison: the side that wins, if one does.
+    better: Literal[0, 1] | None = None
+
+
 class Scene(Strict):
     id: str = Field(default_factory=lambda: "s" + uuid4().hex[:12], pattern=r"^s[a-f0-9]{12}$")
     narration: str = Field(default="", max_length=600)
     heading: str = Field(default="", max_length=90)
     visual: Visual = "generate"
+    graphic: Graphic | None = None
+    # English words to look for in the free photo libraries.
+    search: str = Field(default="", max_length=100)
     asset_id: str | None = Field(default=None, pattern=r"^a[a-f0-9]{12}$")
     prompt: str = Field(default="", max_length=1200)
     clip_start: float = Field(default=0, ge=0, le=36_000)
@@ -76,7 +107,15 @@ class Scene(Strict):
     added: bool = False
     take: int = Field(default=1, ge=1, le=10_000)
 
-    @field_validator("narration", "heading", "prompt")
+    @model_validator(mode="before")
+    @classmethod
+    def from_card(cls, data):
+        """Text cards of older videos are title graphics now."""
+        if isinstance(data, dict) and data.get("visual") == "card":
+            return {**data, "visual": "graphic", "graphic": {"kind": "title"}}
+        return data
+
+    @field_validator("narration", "heading", "prompt", "search")
     @classmethod
     def one_line(cls, value: str) -> str:
         return " ".join(value.split())
@@ -94,6 +133,8 @@ class Project(Strict):
     assets: list[Asset] = Field(default_factory=list, max_length=40)
     scenes: list[Scene] = Field(default_factory=list, max_length=MAX_SCENES)
     style: Style = Field(default_factory=Style)
+    # The music that fits, chosen with the scenes.
+    mood: str = Field(default="", max_length=20)
     job: dict | None = None
     video: dict | None = None
 
