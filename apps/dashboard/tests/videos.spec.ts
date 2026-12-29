@@ -66,6 +66,9 @@ test("a paid model shows its limit and sends it with every request", async ({ pa
     return route.fulfill({ json: { topics: ["How bees vote on a new home"] } }); });
   await page.goto("/videos");
   await page.getByLabel("What is the video about?").fill("bees");
+  // The price is in view without opening the options.
+  await expect(page.getByText("for at most $0.10 a step")).toBeVisible();
+  await page.getByText("More options").click();
   await page.getByLabel("Limit for each step, USD").fill("0.05");
   await page.getByRole("button", { name: "Suggest topics about this" }).click();
   await page.getByRole("button", { name: "How bees vote on a new home" }).click();
@@ -82,6 +85,11 @@ test("one button makes the whole video, and a refused file keeps the form", asyn
   await page.goto("/videos");
   await page.getByLabel("What is the video about?").fill("Bees and maps");
   await page.getByLabel("Your script").fill("Bees dance to share a map.");
+  await page.getByText("More options").click();
+  await page.getByLabel("Language").fill("");
+  await page.getByText("More options").click();
+  await page.getByRole("button", { name: "Make my video" }).click();
+  // A mistake in the closed options opens them.
   await page.getByLabel("Language").fill("Bengali");
   await page.locator("input[type=file]").setInputFiles([
     { name: "logo.png", mimeType: "image/png", buffer: await picture(page) },
@@ -101,4 +109,49 @@ test("one button makes the whole video, and a refused file keeps the form", asyn
   await page.getByRole("button", { name: "Your files" }).click();
   await page.getByRole("button", { name: "Make the whole video" }).click();
   await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 60000 });
+});
+
+test("a brand kit is saved from one video and used in the next", async ({ page }) => {
+  await page.goto("/videos");
+  await page.getByLabel("What is the video about?").fill("Our spring sale");
+  await page.locator("input[type=file]").setInputFiles([{ name: "logo.png", mimeType: "image/png", buffer: await picture(page) }]);
+  await page.getByLabel(/Save my face, logo and music/).check();
+  await page.getByRole("button", { name: "Go step by step" }).click();
+  await expect(page).toHaveURL(/\/videos\/vid-/);
+  await page.goto("/videos/brand");
+  await expect(page.getByRole("list", { name: "Your files" })).toContainText("logo.png");
+  await page.getByLabel("Color for highlights").fill("#336699");
+  await page.getByLabel("Between scenes").selectOption("slide");
+  await page.getByRole("link", { name: "← All videos" }).click();
+  await expect(page.getByLabel("Use my brand kit")).toBeChecked();
+  await page.getByLabel("What is the video about?").fill("Our summer sale");
+  await page.getByRole("button", { name: "Go step by step" }).click();
+  await expect(page).toHaveURL(/\/videos\/vid-/);
+  const id = page.url().split("/").pop();
+  const video = await (await page.request.get(`/api/v1/videos/${id}`)).json();
+  expect(video.assets.map((a: { name: string }) => a.name)).toEqual(["logo.png"]);
+  expect(video.style).toMatchObject({ accent: "#336699", transition: "slide" });
+});
+
+test("AI clips are set up with one button that shows what fits", async ({ page }) => {
+  let sent: unknown; let job: unknown = null;
+  await page.route("**/api/v1/video-tools", async route => {
+    const real = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...real, setup: { computer: { kind: "nvidia", name: "NVIDIA GeForce RTX 3060", graphics_gb: 12, memory_gb: 32 },
+      possible: true, installs_engine: true, disk_free_gb: 90, recommended: "standard", speech: { fits: false, download_gb: 17 }, job,
+      choices: [{ id: "pictures", fits: true, ready: false, download_gb: 16 }, { id: "standard", fits: true, ready: false, download_gb: 34.1 },
+        { id: "high", fits: false, ready: false, download_gb: 85 }] } } });
+  });
+  await page.route("**/api/v1/video-tools/setup", route => { sent = route.request().postDataJSON();
+    job = { status: "running", percent: 12, message: "Downloading model file 1 of 6, 4.1 of 34.1 GB" };
+    return route.fulfill({ status: 202, json: { started: true } }); });
+  await page.goto("/videos");
+  await expect(page.getByText("NVIDIA GeForce RTX 3060 with 12 GB")).toBeVisible();
+  await expect(page.getByRole("radio", { name: /Video clips.*Recommended/ })).toBeChecked();
+  await page.getByRole("radio", { name: /Best video clips.*May not fit/ }).check();
+  await page.getByRole("radio", { name: /Moving pictures/ }).check();
+  await page.getByRole("button", { name: "Set up AI clips" }).click();
+  await expect(page.getByText("Downloading model file 1 of 6")).toBeVisible();
+  await expect(page.getByRole("progressbar", { name: "Setup progress" })).toHaveAttribute("value", "12");
+  expect(sent).toEqual({ choice: "pictures", speech: false });
 });

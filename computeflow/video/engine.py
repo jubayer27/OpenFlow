@@ -48,7 +48,13 @@ I2V_LORA_LOW = ("loras", "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetenso
 PICTURE_MODEL = ("diffusion_models", "flux-2-klein-4b-fp8.safetensors")
 PICTURE_ENCODER = ("text_encoders", "qwen_3_4b.safetensors")
 PICTURE_VAE = ("vae", "flux2-vae.safetensors")
+# Apple graphics cannot calculate with FP8, so Macs use the larger files.
+TEXT_ENCODER_16 = ("text_encoders", "umt5_xxl_fp16.safetensors")
+PICTURE_MODEL_16 = ("diffusion_models", "flux-2-klein-4b.safetensors")
+FOR_APPLE = {TEXT_ENCODER: TEXT_ENCODER_16, PICTURE_MODEL: PICTURE_MODEL_16}
 _ELSEWHERE = {
+    PICTURE_MODEL_16: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/main/"
+    + PICTURE_MODEL_16[1],
     PICTURE_MODEL: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/"
     + PICTURE_MODEL[1],
     PICTURE_ENCODER: "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/"
@@ -67,6 +73,31 @@ NEEDS = {
     "picture": (PICTURE_MODEL, PICTURE_ENCODER, PICTURE_VAE),
     "speech": (SPEECH_MODEL, SPEECH_ENCODER, SPEECH_LORA, VAE_21, TEXT_ENCODER),
 }
+
+def needs(apple: bool) -> dict[str, tuple[tuple[str, str], ...]]:
+    """The files of each ability. The 14B models exist only in FP8 at a usable size."""
+    if not apple:
+        return NEEDS
+    return {
+        name: tuple(FOR_APPLE.get(item, item) for item in NEEDS[name])
+        for name in ("standard", "picture")
+    }
+
+
+def abilities(have: dict[str, set[str]], apple: bool) -> dict:
+    return {
+        name: {
+            "ready": all(file in have.get(folder, ()) for folder, file in items),
+            "missing": [
+                {"folder": folder, "file": file, "url": download_url((folder, file))}
+                for folder, file in items
+                if file not in have.get(folder, ())
+            ],
+        }
+        for name, items in needs(apple).items()
+    }
+
+
 # The negative prompt that Wan was published with.
 NEGATIVE = (
     "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，"
@@ -76,6 +107,9 @@ NEGATIVE = (
 SIZES = {
     "standard": {"landscape": (1280, 704), "portrait": (704, 1280), "square": (960, 960)},
     "high": {"landscape": (1280, 720), "portrait": (720, 1280), "square": (960, 960)},
+    # A Mac needs hours for 720p, so its clips are smaller and are enlarged in the edit.
+    "light": {"landscape": (832, 480), "portrait": (480, 832), "square": (640, 640)},
+    "pictures": {"landscape": (1536, 864), "portrait": (864, 1536), "square": (1152, 1152)},
     "speech": {"landscape": (832, 480), "portrait": (480, 832), "square": (640, 640)},
 }
 CLIP = {"standard": (24, 121), "high": (16, 81)}  # frames per second, most frames in one clip
@@ -95,7 +129,7 @@ def download_url(item: tuple[str, str]) -> str:
     if item in _ELSEWHERE:
         return _ELSEWHERE[item]
     folder, name = item
-    base = _REPACKED_21 if item == TEXT_ENCODER else _REPACKED_22
+    base = _REPACKED_21 if item in (TEXT_ENCODER, TEXT_ENCODER_16) else _REPACKED_22
     return f"{base}{folder}/{name}"
 
 
@@ -129,6 +163,15 @@ def clean_engine_url(value: str) -> str:
                 "Use https for a server on the internet, so that your files are encrypted on the way"
             )
     return value
+
+
+def for_apple(graph: dict) -> dict:
+    names = {old[1]: new[1] for old, new in FOR_APPLE.items()}
+    for node in graph.values():
+        for key, value in node["inputs"].items():
+            if isinstance(value, str) and value in names:
+                node["inputs"][key] = names[value]
+    return graph
 
 
 # --- graphs -------------------------------------------------------------------------------
@@ -434,17 +477,6 @@ class Engine:
                     have[folder] = set(reply.json()) if reply.status_code == 200 else set()
         except (httpx.HTTPError, ValueError, TypeError):
             return {**base, "connected": False, "abilities": {}}
-        abilities = {
-            name: {
-                "ready": all(file in have[folder] for folder, file in items),
-                "missing": [
-                    {"folder": folder, "file": file, "url": download_url((folder, file))}
-                    for folder, file in items
-                    if file not in have[folder]
-                ],
-            }
-            for name, items in NEEDS.items()
-        }
         devices = system.get("devices") or [{}]
         return {
             **base,
@@ -452,8 +484,34 @@ class Engine:
             "version": str((system.get("system") or {}).get("comfyui_version", ""))[:40],
             "device": str(devices[0].get("name", ""))[:120],
             "memory_gb": round((devices[0].get("vram_total") or 0) / 2**30, 1),
-            "abilities": abilities,
+            "apple": devices[0].get("type") == "mps",
+            "graphics": devices[0].get("type") != "cpu",
+            "computer_gb": round(((system.get("system") or {}).get("ram_total") or 0) / 2**30, 1),
+            "abilities": abilities(have, devices[0].get("type") == "mps"),
         }
+
+    def answers(self) -> bool:
+        try:
+            with self._client(5) as client:
+                return client.get("/api/system_stats").status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    def model_folders(self) -> dict[str, Path]:
+        """Where this server reads its models. Only useful for a server on this computer."""
+        try:
+            with self._client(8) as client:
+                reply = client.get("/api/experiment/models")
+                reply.raise_for_status()
+                return {
+                    item["name"]: Path(item["folders"][0])
+                    for item in reply.json() if item.get("folders")
+                }
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as error:
+            raise EngineError(
+                "This ComfyUI does not say where it keeps its models. Update ComfyUI, or download "
+                "the files yourself."
+            ) from error
 
     def _upload(self, client: httpx.Client, path: Path) -> str:
         name = f"openflow_{uuid4().hex}{path.suffix}"

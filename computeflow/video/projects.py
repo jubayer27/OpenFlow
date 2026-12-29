@@ -13,6 +13,8 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 PROJECT_ID = re.compile(r"vid-[a-f0-9]{32}")
+# The brand kit is a project without scenes: files and a style that new videos start with.
+BRAND_ID = "vid-" + "0" * 32
 MAX_SCENES = 60
 MAX_SCRIPT = 12_000
 
@@ -146,16 +148,23 @@ class ProjectStore:
             raise ProjectNotFound("Video not found")
         return self.root / project_id
 
-    def create(self, brief: Brief, style: Style | None = None) -> Project:
+    def create(self, brief: Brief, style: Style | None = None, project_id: str = "") -> Project:
         stamp = now()
         project = Project(
-            id="vid-" + uuid4().hex, brief=brief, style=style or Style(), created_at=stamp,
+            id=project_id or "vid-" + uuid4().hex, brief=brief, style=style or Style(), created_at=stamp,
             updated_at=stamp,
         )
         for name in ("assets", "work"):
             (self.folder(project.id) / name).mkdir(mode=0o700, parents=True)
         self._save(project)
         return project
+
+    def brand(self) -> Project:
+        with self._lock:
+            try:
+                return self.get(BRAND_ID)
+            except ProjectNotFound:
+                return self.create(Brief(topic="Brand kit"), project_id=BRAND_ID)
 
     def _save(self, project: Project) -> None:
         data = project.model_dump_json(indent=1).encode()
@@ -171,7 +180,7 @@ class ProjectStore:
     def listing(self) -> list[dict]:
         found = []
         for path in self.root.iterdir() if self.root.is_dir() else ():
-            if not PROJECT_ID.fullmatch(path.name):
+            if not PROJECT_ID.fullmatch(path.name) or path.name == BRAND_ID:
                 continue
             try:
                 project = self.get(path.name)
@@ -246,7 +255,7 @@ class ProjectStore:
             ]
             for path in projects:
                 shutil.rmtree(path)
-            return len(projects)
+            return sum(path.name != BRAND_ID for path in projects)
 
     def recover(self) -> None:
         """A render cannot outlive the process that ran it."""

@@ -15,9 +15,10 @@ from pydantic import Field
 
 from computeflow.video import script
 from computeflow.video.check import Checker, CheckUnavailable
-from computeflow.video.engine import Cancelled
+from computeflow.video.engine import Cancelled, EngineError
 from computeflow.video.media import MediaError
 from computeflow.video.projects import (
+    BRAND_ID,
     Brief,
     Project,
     ProjectNotFound,
@@ -25,11 +26,10 @@ from computeflow.video.projects import (
     Role,
     StaleProject,
     Strict,
-    Style,
 )
 from computeflow.video.script import UnreadableAnswer
 from computeflow.video.studio import MAX_UPLOAD_BYTES, MEDIA_SUFFIXES, Busy, VideoService, plan_key
-from computeflow.video.voice import VoiceError, voice_for
+from computeflow.video.voice import VoiceError
 
 
 class Answer(NamedTuple):
@@ -81,8 +81,14 @@ class AutoInput(ScenesInput):
 
 
 class SettingsInput(Strict):
-    engine_url: str = Field(min_length=8, max_length=300)
-    quality: Literal["standard", "high"] = "standard"
+    # Giving an address means the owner's own ComfyUI is used from now on.
+    engine_url: str | None = Field(default=None, min_length=8, max_length=300)
+    quality: Literal["pictures", "standard", "high"] | None = None
+
+
+class SetupInput(Strict):
+    choice: Literal["pictures", "standard", "high"]
+    speech: bool = False
 
 
 class AssetInput(Strict):
@@ -97,7 +103,7 @@ class refusals:
         (ProjectNotFound, 404),
         ((StaleProject, Busy), 409),
         ((UnreadableAnswer,), 502),
-        ((MediaError, VoiceError, ValueError), 422),
+        ((MediaError, VoiceError, EngineError, ValueError), 422),
     )
 
     def __enter__(self) -> None:
@@ -188,7 +194,27 @@ def build_router(service: Callable[[], VideoService], ask: Ask, sees: Sees) -> A
     @router.put("/video-tools")
     def save_tools(settings: SettingsInput) -> dict:
         with refusals():
-            service().save_settings(settings.engine_url, settings.quality)
+            changes = settings.model_dump(exclude_none=True)
+            if settings.engine_url:
+                changes["managed"] = False
+            service().save_settings(**changes)
+        return service().tools()
+
+    @router.post("/video-tools/setup", status_code=202)
+    async def set_up(body: SetupInput) -> dict:
+        with refusals():
+            await service().start_setup(body.choice, body.speech)
+        return {"started": True}
+
+    @router.post("/video-tools/setup/cancel")
+    def cancel_setup() -> dict:
+        service().cancel_setup()
+        return {"stopping": True}
+
+    @router.post("/video-tools/setup/remove")
+    def remove_setup() -> dict:
+        with refusals():
+            service().remove_engine()
         return service().tools()
 
     @router.post("/video-tools/voice", status_code=202)
@@ -210,11 +236,24 @@ def build_router(service: Callable[[], VideoService], ask: Ask, sees: Sees) -> A
         return {"videos": service().store.listing()}
 
     @router.post("/videos", status_code=201)
-    def create(brief: Brief) -> dict:
-        return view(service().store.create(brief, Style(voice=voice_for(brief.language))))
+    def create(brief: Brief, brand: bool = False) -> dict:
+        with refusals():
+            return view(service().create(brief, brand))
+
+    @router.get("/video-brand")
+    def brand() -> dict:
+        """The files and the style that new videos start with."""
+        return view(service().store.brand())
+
+    @router.post("/videos/{project_id}/keep")
+    def keep(project_id: str) -> dict:
+        with refusals():
+            return view(service().keep_for_brand(project_id))
 
     @router.get("/videos/{project_id}")
     def read(project_id: str) -> dict:
+        if project_id == BRAND_ID:
+            return brand()
         with refusals():
             return view(service().store.get(project_id))
 

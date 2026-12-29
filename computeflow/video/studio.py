@@ -17,17 +17,20 @@ import numpy as np
 from fastapi import HTTPException
 
 from computeflow.video import engine as engines
-from computeflow.video import media, script, voice
+from computeflow.video import media, script, setup, voice
 from computeflow.video.check import Checker, Verdict
 from computeflow.video.engine import Cancelled, Engine, EngineError
 from computeflow.video.media import FPS, MediaError
 from computeflow.video.projects import (
+    BRAND_ID,
     Asset,
+    Brief,
     Project,
     ProjectNotFound,
     ProjectStore,
     Role,
     Scene,
+    Style,
     now,
 )
 from computeflow.video.script import fingerprint
@@ -103,6 +106,12 @@ class VideoService:
         self.voice_folder = self.store.root / "voice"
         self.narrator = voice.Narrator(self.voice_folder)
         self.voice_job: dict | None = None
+        self.own_engine = setup.OwnEngine(self.store.root / "engine")
+        self.setup_job: dict | None = None
+        self._computer: dict | None = None
+        self._apple = False
+        self._setup_task: asyncio.Task | None = None
+        self._setup_stop = threading.Event()
         self._task: asyncio.Task | None = None
         self._voice_task: asyncio.Task | None = None
         self._running: str | None = None
@@ -116,22 +125,41 @@ class VideoService:
         quality = saved.get("quality")
         return {
             "engine_url": str(saved.get("engine_url") or engines.DEFAULT_URL),
-            "quality": quality if quality in ("standard", "high") else "standard",
+            "quality": quality if quality in ("pictures", "standard", "high") else "standard",
+            # OpenFlow's own ComfyUI, or one that the owner runs at `engine_url`.
+            "managed": bool(saved.get("managed")) and self.own_engine.installed,
         }
 
-    def save_settings(self, engine_url: str, quality: str) -> dict:
-        values = {"engine_url": engines.clean_engine_url(engine_url), "quality": quality}
+    def save_settings(self, **changes) -> dict:
+        if "engine_url" in changes:
+            changes["engine_url"] = engines.clean_engine_url(changes["engine_url"])
+        values = self.settings() | changes
         self.store.save_settings(values)
         return values
 
     def engine(self) -> Engine:
+        if self.settings()["managed"] and self.own_engine.url:
+            return Engine(self.own_engine.url)
         return Engine(self.settings()["engine_url"])
 
+    def computer(self) -> dict:
+        if self._computer is None:
+            self._computer = setup.this_computer()
+        return self._computer
+
+    def engine_status(self) -> dict:
+        if self.settings()["managed"]:
+            return self.own_engine.status(self.computer())
+        return self.engine().status()
+
     def tools(self) -> dict:
+        # Read first: when the job has ended, everything below already shows its result.
+        job = self.setup_job
         settings = self.settings()
         return {
             **settings,
-            "engine": self.engine().status(),
+            "engine": (status := self.engine_status()),
+            "setup": {**self.setup_options(status), "job": job},
             "voice": {
                 "supported": voice.supported(),
                 "installed": voice.installed(self.voice_folder),
@@ -168,6 +196,148 @@ class VideoService:
                 self.voice_job = {"status": "failed", "percent": 0, "message": str(error)}
 
         self._voice_task = asyncio.create_task(work())
+
+    # --- setting up the AI clips ----------------------------------------------------------
+
+    def setup_options(self, status: dict) -> dict:
+        """What this computer can run, what that would download, and what is recommended."""
+        own_server = status["connected"] and not self.settings()["managed"]
+        computer = self.computer()
+        if own_server:
+            computer = {
+                "kind": "apple" if status["apple"] else "nvidia" if status["graphics"] else "other",
+                "name": status["device"], "graphics_gb": status["memory_gb"],
+                "memory_gb": status["computer_gb"],
+            }
+        fits = setup.fitting(computer)
+        have = {
+            file for ability in engines.needs(computer["kind"] == "apple").values()
+            for folder, file in ability
+        } - {
+            item["file"] for ability in status["abilities"].values() for item in ability["missing"]
+        } if status["connected"] else set()
+
+        def bytes_left(choice: str, speech: bool = False) -> int:
+            files = setup.files_for(choice, speech, computer["kind"] == "apple")
+            return sum(setup.WEIGHTS[file][0] for _, file in files if file not in have)
+
+        first = 0 if status["connected"] or self.own_engine.installed else setup.program_bytes(computer)
+        root = self.store.root if self.store.root.exists() else self.store.root.parent
+        return {
+            "computer": computer,
+            # A rented or other computer has to download its own files.
+            "possible": computer["kind"] != "other" and (not own_server or status["this_computer"]),
+            "installs_engine": bool(first),
+            "disk_free_gb": round(shutil.disk_usage(root).free / 1e9),
+            "recommended": setup.recommended(computer),
+            "choices": [
+                {
+                    "id": name, "fits": fits[name],
+                    "ready": not first and not bytes_left(name),
+                    "download_gb": round((bytes_left(name) + first) / 1e9, 1),
+                }
+                for name in setup.CHOICES
+                if name != "high" or computer["kind"] != "apple"
+            ],
+            "speech": {
+                "fits": fits["speech"],
+                "download_gb": round((bytes_left("pictures", True) - bytes_left("pictures")) / 1e9, 1),
+            },
+        }
+
+    async def start_setup(self, choice: str, speech: bool) -> None:
+        status = await asyncio.to_thread(self.engine_status)
+        if self._setup_task and not self._setup_task.done():
+            raise Busy("The setup is already running")
+        options = self.setup_options(status)
+        if not options["possible"]:
+            raise ValueError(
+                "OpenFlow can set up AI clips only on a Mac with an Apple chip or a Linux computer "
+                "with an NVIDIA card"
+            )
+        apple = options["computer"]["kind"] == "apple"
+        manage = self.settings()["managed"] or not status["connected"]
+        files = setup.files_for(choice, speech and not apple, apple)
+        if manage:
+            folders = {folder: self.own_engine.models / folder for folder, _ in files}
+        else:
+            known = self.engine().model_folders()
+            folders = {folder: known.get(folder) for folder, _ in files}
+            lost = [name for name, path in folders.items() if path is None or not path.is_dir()]
+            if lost:
+                raise ValueError(f"ComfyUI keeps its {lost[0]} in a folder that cannot be found here")
+        self._setup_stop.clear()
+        self.setup_job = {"status": "running", "percent": 0, "message": "Checking the files"}
+        self._setup_task = asyncio.create_task(self._set_up(choice, files, folders, manage))
+
+    async def _set_up(self, choice: str, files: list, folders: dict[str, Path], manage: bool) -> None:
+        stop = self._setup_stop.is_set
+
+        def work() -> None:
+            first = manage and not self.own_engine.installed
+            program = setup.program_bytes(self.computer()) if first else 0
+            todo = [
+                item for item in files
+                if not setup.complete(folders[item[0]] / item[1])
+            ]
+            total = program + sum(setup.WEIGHTS[file][0] for _, file in todo)
+            for path in {self.store.root, *folders.values()}:
+                path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            begun = sum(setup.begun(folders[folder] / file) for folder, file in todo)
+            room = shutil.disk_usage(next(iter(folders.values()))).free
+            need = total - begun + program + setup.SPARE_BYTES
+            if room < need:
+                raise EngineError(
+                    f"This needs {need / 1e9:.0f} GB of free space, and {room / 1e9:.0f} GB is free. "
+                    "Free some space, or choose a smaller option."
+                )
+            if first:
+                self._say_setup(0, "Installing the video engine, which takes a few minutes")
+                self.own_engine.install(stop)
+            if manage:
+                self.save_settings(managed=True)
+            done = program
+            for number, (folder, file) in enumerate(todo, 1):
+                message = f"Downloading model file {number} of {len(todo)}"
+                setup.fetch_weight(
+                    (folder, file), folders[folder],
+                    lambda count, message=message, done=done: self._say_setup(
+                        100 * (done + count) / total, f"{message}, {(done + count) / 1e9:.1f} of "
+                        f"{total / 1e9:.1f} GB"
+                    ),
+                    stop,
+                )
+                done += setup.WEIGHTS[file][0]
+            self.save_settings(quality=choice)
+
+        try:
+            await asyncio.to_thread(work)
+            self.setup_job = None
+        except Cancelled:
+            self.setup_job = {
+                "status": "cancelled", "percent": 0,
+                "message": "Stopped. Press the button again to go on where it was.",
+            }
+        except EngineError as error:
+            self.setup_job = {"status": "failed", "percent": 0, "message": str(error)}
+        except OSError as error:
+            text = "The disk is full" if error.errno == 28 else "A file could not be written"
+            self.setup_job = {"status": "failed", "percent": 0, "message": f"{text}. Then try again."}
+
+    def _say_setup(self, percent: float, message: str) -> None:
+        self.setup_job = {"status": "running", "percent": int(percent), "message": message}
+
+    def cancel_setup(self) -> None:
+        self._setup_stop.set()
+
+    def remove_engine(self) -> None:
+        """Delete OpenFlow's own ComfyUI and its models."""
+        self._not_running()
+        if self._setup_task and not self._setup_task.done():
+            raise Busy("Stop the setup first")
+        self.save_settings(managed=False)
+        self.own_engine.remove()
+        self.setup_job = None
 
     # --- files ----------------------------------------------------------------------------
 
@@ -232,6 +402,55 @@ class VideoService:
                     path.unlink(missing_ok=True)
             raise
 
+    def _copy_files(self, source: Project, target_id: str, assets: list[Asset]) -> list[Asset]:
+        """Files never change after the upload, so two projects can share one copy on the disk."""
+        copies = []
+        for asset in assets:
+            fresh = "a" + uuid4().hex[:12]
+            copy = asset.model_copy(update={"id": fresh, "file": fresh + Path(asset.file).suffix})
+            for small in (False, True):
+                old = self.asset_path(source.id, asset, small=small)
+                new = self.asset_path(target_id, copy, small=small)
+                if old.is_file():
+                    try:
+                        os.link(old, new)
+                    except OSError:
+                        shutil.copy2(old, new)
+            copies.append(copy)
+        return copies
+
+    def create(self, brief: Brief, brand: bool) -> Project:
+        style = Style(voice=voice.voice_for(brief.language))
+        if not brand:
+            return self.store.create(brief, style)
+        kit = self.store.brand()
+        chosen = kit.style.voice
+        if chosen != voice.NO_VOICE and not voice.speaks(chosen, brief.language):
+            chosen = style.voice
+        project = self.store.create(brief, kit.style.model_copy(update={"voice": chosen}))
+        copies = self._copy_files(kit, project.id, kit.assets)
+        return self.store.change(project.id, lambda p: p.assets.extend(copies))
+
+    def keep_for_brand(self, project_id: str) -> Project:
+        """Remember this video's face, logo and music. A new logo or music replaces the old one."""
+        project, kit = self.store.get(project_id), self.store.brand()
+
+        def content(owner: Project, asset: Asset) -> str:
+            with self.asset_path(owner.id, asset).open("rb") as file:
+                return hashlib.file_digest(file, "sha256").hexdigest()
+
+        known = {content(kit, asset) for asset in kit.assets}
+        fresh = [
+            asset for asset in project.assets
+            if asset.role in ("person", "logo", "music") and content(project, asset) not in known
+        ]
+        single = {asset.role for asset in fresh} & {"logo", "music"}
+        for asset in kit.assets:
+            if asset.role in single:
+                self.remove_asset(kit.id, asset.id)
+        copies = self._copy_files(project, kit.id, fresh)
+        return self.store.change(kit.id, lambda p: p.assets.extend(copies))
+
     def edit_asset(self, project_id: str, asset_id: str, role: Role | None, note: str | None):
         def edit(project: Project) -> None:
             asset = _asset(project, asset_id)
@@ -274,6 +493,8 @@ class VideoService:
         """Render in the background. `prepare` can first write the script and plan the scenes."""
         self._not_running()
         project = self.store.get(project_id)
+        if project_id == BRAND_ID:
+            raise ValueError("The brand kit is not a video")
         if not project.scenes and prepare is None:
             raise ValueError("Plan the scenes first")
         self._running = project_id
@@ -376,10 +597,12 @@ class VideoService:
     async def shutdown(self) -> None:
         self._closing.set()
         self._stop.set()
-        for task in (self._task, self._voice_task):
+        self._setup_stop.set()
+        for task in (self._task, self._voice_task, self._setup_task):
             if task and not task.done():
                 with suppress(Exception):
                     await asyncio.wait_for(asyncio.shield(task), 15)
+        await asyncio.to_thread(self.own_engine.stop)
 
     # --- making the video -----------------------------------------------------------------
 
@@ -408,8 +631,13 @@ class VideoService:
         needs_engine = any(
             t.scene.visual in ("generate", "presenter") or t.scene.animate for t in takes
         )
-        status = self.engine().status() if needs_engine else {"connected": False, "abilities": {}}
-        self._film_all(project, takes, status, checker, work)
+        status = self.engine_status() if needs_engine else {"connected": False, "abilities": {}}
+        managed = status["connected"] and self.settings()["managed"]
+        try:
+            self._film_all(project, takes, status, checker, work)
+        finally:
+            if managed:
+                self.own_engine.stop()
 
         tail = TRANSITION_FRAMES[project.style.transition]
         for take in takes:
@@ -455,10 +683,26 @@ class VideoService:
     def _quality(self, status: dict) -> str | None:
         """The chosen quality, or the other one when only its models are installed."""
         wanted = self.settings()["quality"]
+        if wanted == "pictures" and status["abilities"].get("picture", {}).get("ready"):
+            return None
         for name in (wanted, "standard", "high"):
             if status["abilities"].get(name, {}).get("ready"):
                 return name
         return None
+
+    def _size(self, quality: str | None, shape: str) -> tuple[int, int]:
+        if quality is None:
+            return engines.SIZES["pictures"][shape]
+        return engines.SIZES["light" if self._apple else quality][shape]
+
+    def _run(self, build, files: dict[str, Path], target: Path, kinds=engines.VIDEO_FILES) -> None:
+        if self.settings()["managed"]:
+            self.own_engine.start(self._stop.is_set)
+        apple = self._apple
+        self.engine().run(
+            lambda names: engines.for_apple(build(names)) if apple else build(names),
+            files, target, self._stop.is_set, kinds,
+        )
 
     def _film_all(
         self, project: Project, takes: list[Take], status: dict, checker: Checker | None, work: Path
@@ -468,15 +712,20 @@ class VideoService:
         All pictures come first, then all clips, so that the graphics card rarely changes models.
         """
         quality = self._quality(status)
+        self._apple = bool(status.get("apple"))
         ready = {name for name, ability in status["abilities"].items() if ability["ready"]}
         for take in takes:
             take.how = self._how(take, quality, ready)
         if checker and checker.local and status.get("this_computer"):
-            make_room = self.engine().free
+
+            def make_room() -> None:
+                if self.own_engine.url or not self.settings()["managed"]:
+                    self.engine().free()
+
         else:
             make_room = None
 
-        new = [take for take in takes if take.how == "generated"]
+        new = [take for take in takes if take.how in ("generated", "drawn")]
         if "picture" in ready:
 
             def draw(take: Take, attempt: int, fix: str) -> Path:
@@ -513,6 +762,8 @@ class VideoService:
             if quality:
                 # Without a picture model, a clip can still start from the owner's own picture.
                 return "photo_moved" if photo and "picture" not in ready else "generated"
+            if "picture" in ready:
+                return "drawn"
             return "file_instead" if photo else "card_instead"
         if photo and quality and (speaks or scene.animate):
             return "photo_moved"
@@ -583,10 +834,10 @@ class VideoService:
         return checker.judge(file, order, take.scene.narration, reference, kind, notes)
 
     def _picture(
-        self, project: Project, take: Take, quality: str, attempt: int, fix: str, folder: Path
+        self, project: Project, take: Take, quality: str | None, attempt: int, fix: str, folder: Path
     ) -> Path:
         """The first frame of a new clip, like the owner's own picture when the scene has one."""
-        size = engines.SIZES[quality][project.brief.format]
+        size = self._size(quality, project.brief.format)
         asset = take.asset if take.asset and take.asset.kind == "image" else None
         prompt = f"{take.scene.prompt or take.scene.narration} {fix}".strip()
         if asset:
@@ -601,11 +852,11 @@ class VideoService:
             part = folder / f"{key}.part.png"
             files = {"like": self.asset_path(project.id, asset)} if asset else {}
             try:
-                self.engine().run(
+                self._run(
                     lambda names: engines.picture_graph(
                         prompt, size, _seed(key), list(names.values())
                     ),
-                    files, part, self._stop.is_set, engines.PICTURE_FILES,
+                    files, part, engines.PICTURE_FILES,
                 )
                 os.replace(part, target)
             finally:
@@ -625,13 +876,12 @@ class VideoService:
         quiet = np.zeros(max(0, round(take.seconds * voice.RATE) - len(take.audio)), np.float32)
         voice.write_wav(sound, np.concatenate([take.audio, quiet]), voice.RATE)
         try:
-            self.engine().run(
+            self._run(
                 lambda names: engines.speech_graph(
                     prompt, size, take.seconds, _seed(key), names["image"], names["audio"]
                 ),
                 {"image": photo, "audio": sound},
                 part,
-                self._stop.is_set,
             )
             os.replace(part, clip)
             return clip
@@ -649,7 +899,7 @@ class VideoService:
             photo = self.asset_path(project.id, take.asset)
             if take.scene.visual == "presenter":
                 prompt += " The person looks at the camera with a calm smile, lips closed."
-        size = engines.SIZES[quality][project.brief.format]
+        size = self._size(quality, project.brief.format)
         fps, most = engines.CLIP[quality]
         prompt = f"{prompt} Style: {project.style.look}"
         seconds = take.seconds + TRANSITION_FRAMES[project.style.transition] / FPS
@@ -666,13 +916,12 @@ class VideoService:
             if not target.exists():
                 part = folder / f"{key}.part.mp4"
                 try:
-                    self.engine().run(
+                    self._run(
                         lambda names, frames=frames, key=key: build(
                             prompt, size, frames, _seed(key), names.get("image")
                         ),
                         {"image": start} if start else {},
                         part,
-                        self._stop.is_set,
                     )
                     os.replace(part, target)
                 finally:
@@ -702,7 +951,10 @@ class VideoService:
     ) -> None:
         """Put picture, heading, logo and captions of one scene into one silent clip."""
         scene, asset, style = take.scene, take.asset, project.style
-        logo = next((a for a in project.assets if a.role == "logo" and a.kind == "image"), None)
+        # The newest one, because a file added to this video wins over the one from the brand kit.
+        logo = next(
+            (a for a in reversed(project.assets) if a.role == "logo" and a.kind == "image"), None
+        )
         if not style.show_logo or (asset and logo and asset.id == logo.id):
             logo = None
         card = take.how in ("card", "card_instead")
@@ -712,6 +964,7 @@ class VideoService:
             heading, words = scene.narration, []
         take.key = fingerprint(
             LOOK, size, take.frames, tail, words, take.how, take.clip and take.clip.name, take.index % 12, last,
+            *([take.first.name] if take.how == "drawn" else []),
             heading, scene.clip_start,
             asset and asset.file, asset and asset.role, logo and logo.file, style.accent,
         )
@@ -736,9 +989,11 @@ class VideoService:
                 room = (round(width * 1.12), round(height * 1.12))
                 picture = media.backdrop(room, accent, take.index)
             else:
+                drawn = take.how == "drawn"
                 picture = media.canvas(
-                    self.asset_path(project.id, asset), size, accent, take.index,
-                    whole=asset.role in ("logo", "product"),
+                    take.first if drawn else self.asset_path(project.id, asset),
+                    size, accent, take.index,
+                    whole=not drawn and asset.role in ("logo", "product"),
                 )
             move = 0 if card or take.how == "photo" else take.index
             stills = media.camera(picture, size, frames, move)
@@ -871,7 +1126,7 @@ class VideoService:
                 if talk
                 else f"anullsrc=r=48000:cl=stereo,atrim=end={total:.3f}[talk]"
             )
-            music = next((a for a in project.assets if a.role == "music"), None)
+            music = next((a for a in reversed(project.assets) if a.role == "music"), None)
             loud = bool(talk)
             if music and project.style.music_volume:
                 n = sum(1 for item in inputs if item == "-i")
@@ -945,10 +1200,11 @@ class VideoService:
             if text and (which := scenes(how)):
                 checks.append({"ok": False, "text": f"{which}: {text}"})
         seen = [t for t in takes if t.checks]
+        what = "pictures" if all(t.how == "drawn" for t in seen) else "clips"
         judged = [t for t in seen if t.checks[-1].verdict]
         good = [t for t in judged if all(c.verdict and c.verdict.passed for c in t.checks)]
         if good:
-            checks.append({"ok": True, "text": f"{len(good)} of {len(seen)} AI clips match their scene"})
+            checks.append({"ok": True, "text": f"{len(good)} of {len(seen)} AI {what} match their scene"})
         for take in judged:
             if take not in good:
                 last = next(
@@ -960,7 +1216,7 @@ class VideoService:
         if checker and len(judged) < len(seen):
             count = len(seen) - len(judged)
             checks.append({"ok": False, "text": (
-                f"{count} AI clips could not be checked. {checker.failure}").strip()})
+                f"{count} AI {what} could not be checked. {checker.failure}").strip()})
         short = [
             str(t.index + 1) for t in takes
             if t.how == "file" and t.asset.kind == "video" and not t.scene.clip_sound

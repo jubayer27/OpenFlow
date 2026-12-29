@@ -384,3 +384,13 @@
 - Not tried: FLUX.2 Klein or Wan weights, a real judge, macOS by hand.
 - Verification: 747 Python tests passed and 15 skipped, run in two parts (707 and 40); 53 managed browser tests in one run; Ruff, typecheck and the production build passed on Linux.
 - Exact next task: on a graphics card, run one 30-second project at Standard quality with `qwen3-vl:8b` as judge; note time per still and clip, how often the judge is wrong, and adjust the pass score of 7.
+
+## 2026-12-29 — CF-184 guided setup, brand kit and shorter start page
+
+- Owner said yes to three suggestions: a guided video model setup, a shorter start page and a saved brand kit. Same branch and pull request. No paid or hosted call.
+- Added `computeflow/video/setup.py` (hardware check, own ComfyUI 0.50.0, checked and resumable downloads), the quality "Moving pictures", smaller clips and FP16/BF16 files for Macs, `/v1/video-brand`, and the new start page.
+- Tried on Linux: the button installed the real ComfyUI and its packages; the engine started in 18 s with the processor option and stopped cleanly. The model download then failed as expected, because huggingface.co is blocked here, and the page said how to go on.
+- File sizes and SHA-256 values were read from the file lists on huggingface.co, and nine of them again from the single file pages.
+- Not tried: a real model download, any real picture or clip, an NVIDIA card.
+- Verification: 773 Python tests passed and 15 skipped; 55 managed browser tests, Ruff, typecheck and the production build passed on Linux. CI also installs and starts the engine on macOS (`scripts/check_video_engine.py`).
+- Exact next task: press **Set up AI clips** on the owner's computer, make one 30-second video with Moving pictures, and note download time, time per picture and faults.

@@ -15,9 +15,15 @@ export type Video = { id: string; revision: number; brief: Brief; script: string
 export type Edits = Partial<Pick<Video, "brief" | "script" | "scenes" | "style">>;
 export type VideoSummary = { id: string; topic: string; updated_at: string; scenes: number; ready: boolean; running: boolean };
 export type Ability = { ready: boolean; missing: { folder: string; file: string; url: string }[] };
+export type Quality = "pictures" | "standard" | "high";
+export type Setup = {
+  computer: { kind: "nvidia" | "apple" | "other"; name: string; graphics_gb: number; memory_gb: number };
+  possible: boolean; installs_engine: boolean; disk_free_gb: number; recommended: Quality | null;
+  choices: { id: Quality; fits: boolean; ready: boolean; download_gb: number }[]; speech: { fits: boolean; download_gb: number };
+  job: { status: "running" | "failed" | "cancelled"; percent: number; message: string } | null };
 export type Tools = {
-  engine_url: string; quality: "standard" | "high";
-  engine: { connected: boolean; this_computer: boolean; version?: string; device?: string; memory_gb?: number;
+  engine_url: string; quality: Quality; managed: boolean; setup: Setup;
+  engine: { connected: boolean; this_computer: boolean; apple?: boolean; version?: string; device?: string; memory_gb?: number;
     abilities: Partial<Record<"standard" | "high" | "picture" | "speech", Ability>> };
   voice: { supported: boolean; installed: boolean; download_mb: number; job: { status: "running" | "failed"; percent: number; message: string } | null };
   voices: { id: string; name: string; language: string }[];
@@ -28,6 +34,13 @@ export const ROLES: Record<Role, string> = { person: "Me or another person", log
 export const FORMATS: Record<Format, string> = { portrait: "Portrait, for Shorts, Reels and TikTok",
   landscape: "Landscape, for YouTube", square: "Square, for feeds" };
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+/** The kind of AI pictures that this installation makes now. */
+export const making = ({ engine: { abilities }, quality }: Tools): Quality | null => {
+  if (quality === "pictures" && abilities.picture?.ready) return "pictures";
+  if (abilities[quality === "high" ? "high" : "standard"]?.ready) return quality === "high" ? "high" : "standard";
+  return abilities.standard?.ready ? "standard" : abilities.high?.ready ? "high" : abilities.picture?.ready ? "pictures" : null;
+};
 
 /** The roles that fit a file. A film cannot be a logo, and a picture cannot be music. */
 export const rolesFor = (kind: string) => (Object.keys(ROLES) as Role[]).filter(role => kind.startsWith("audio") ? role === "music"

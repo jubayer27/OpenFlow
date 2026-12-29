@@ -3,15 +3,19 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Check, Clapperboard, Film, Lightbulb, Trash2, Upload } from "lucide-react";
 import { api, type Model } from "../lib/api";
-import { type Brief, type Edits, FORMATS, type Format, guessRole, type Role, ROLES, rolesFor, sendFile, type Video, type VideoSummary } from "../lib/videos";
-import { FilesStep, ScriptStep } from "./video-script";
+import { type Brief, type Edits, FORMATS, type Format, guessRole, making, type Role, ROLES, rolesFor, sendFile, type Video, type VideoSummary } from "../lib/videos";
+import { FilesList, FilesStep, ScriptStep, Thumb } from "./video-script";
 import ScenesStep from "./video-scenes";
-import VideoStep from "./video-result";
+import VideoStep, { StyleOptions } from "./video-result";
+import ClipSetup, { useTools } from "./video-setup";
 
 const LANGUAGES = ["English", "Spanish", "French", "Hindi", "Italian", "Portuguese", "Arabic", "Bengali", "German", "Malay"];
 const STEPS = ["Script", "Your files", "Scenes", "Video"];
+/** The brand kit is a project that only holds files and a style. */
+const BRAND_ID = `vid-${"0".repeat(32)}`;
 const WRITER_KEY = "openflow-video-writer";
 const CHECKER_KEY = "openflow-video-checker";
 
@@ -44,7 +48,7 @@ function useWriter(): Writer {
 
 export default function Videos({ id }: { id?: string }) {
   const writer = useWriter();
-  return id ? <Studio key={id} id={id} writer={writer} /> : <Start writer={writer} />;
+  return id ? <Studio key={id} id={id === "brand" ? BRAND_ID : id} writer={writer} /> : <Start writer={writer} />;
 }
 
 export function BriefFields({ brief, onChange }: { brief: Brief; onChange: (brief: Brief) => void }) {
@@ -95,11 +99,17 @@ function Start({ writer }: { writer: Writer }) {
   const [script, setScript] = useState("");
   const [files, setFiles] = useState<{ file: File; role: Role; note: string }[]>([]);
   const picker = useRef<HTMLInputElement>(null);
+  const [kit, setKit] = useState<Video | null>(null);
+  const [useKit, setUseKit] = useState(true);
+  const [remember, setRemember] = useState(false);
+  const [more, setMore] = useState(false);
+  const fail = useCallback((e: unknown) => setError((e as Error).message), []);
+  const { tools, setTools, refresh: refreshTools } = useTools(fail);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState("");
   const refresh = useCallback(() => api<{ videos: VideoSummary[] }>("/v1/videos").then(r => setVideos(r.videos)).catch(e => setError((e as Error).message)), []);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(); void api<Video>("/v1/video-brand").then(setKit).catch(() => undefined); }, [refresh]);
 
   async function suggest() {
     setBusy("topics"); setError("");
@@ -110,7 +120,7 @@ function Start({ writer }: { writer: Writer }) {
     setBusy("Creating…"); setError("");
     let id = "";
     try {
-      let video = await api<Video>("/v1/videos", brief);
+      let video = await api<Video>(`/v1/videos?brand=${!!kit?.revision && useKit}`, brief);
       id = video.id;
       if (script.trim()) video = await api<Video>(`/v1/videos/${id}`, { revision: video.revision, script }, "PATCH");
       for (const { file, role, note } of files) {
@@ -119,6 +129,7 @@ function Start({ writer }: { writer: Writer }) {
         const added = video.assets.at(-1);
         if (note.trim() && added) await api(`/v1/videos/${id}/assets/${added.id}`, { note }, "PATCH");
       }
+      if (remember && keepable) await api(`/v1/videos/${id}/keep`, {});
       if (automatic) await api(`/v1/videos/${id}/auto`, autoBody(writer));
       router.push(`/videos/${id}`);
     } catch (e) {
@@ -127,12 +138,20 @@ function Start({ writer }: { writer: Writer }) {
       setError((e as Error).message); setBusy("");
     }
   }
+  const keepable = files.some(f => ["person", "logo", "music"].includes(f.role));
   const change = (index: number, changes: { role?: Role; note?: string }) => setFiles(list => list.map((item, i) => i === index ? { ...item, ...changes } : item));
   async function remove(id: string) {
     setError("");
     try { await api(`/v1/videos/${id}/delete`, {}); setRemoving(""); await refresh(); } catch (e) { setError((e as Error).message); }
   }
 
+  const scriptField = <label>Your script{writer.models.length > 0 ? " (optional)" : ""}<textarea maxLength={12000} required={!writer.models.length} value={script} placeholder={writer.models.length ? "Leave this empty and the model writes it" : "Paste the words that will be spoken"} onChange={e => setScript(e.target.value)} /></label>;
+  const named = (model: Model) => `${model.provider_model_id || model.id}${model.local ? " on this computer" : ""}`;
+  const summary = [`${brief.seconds < 120 ? `${brief.seconds} seconds` : `${brief.seconds / 60} minutes`}, ${brief.format}, ${brief.language || "no language"}.`,
+    writer.model ? `Written by ${named(writer.model)}${needsCap(writer) ? `, for at most $${writer.cap} a step` : ""}.` : "",
+    writer.checker ? `Checked by ${named(writer.checker)}${paid(writer.checker) ? `, for at most $${writer.checkCap} a video` : ""}.` : "",
+    tools && !tools.voice.installed && tools.voice.supported ? `The first video also downloads the voice, ${tools.voice.download_mb} MB.` : "",
+    tools && !making(tools) ? "Scenes without your files are text cards until AI clips are set up." : ""].filter(Boolean).join(" ");
   return <div className="video-page">
     {error && <p className="notice error" role="alert">{error}</p>}
     <form className="card padded" onSubmit={(event: FormEvent) => { event.preventDefault(); void create(true); }}>
@@ -142,7 +161,7 @@ function Start({ writer }: { writer: Writer }) {
         <Lightbulb size={15} aria-hidden="true" />{busy === "topics" ? "Thinking of topics…" : "Suggest topics about this"}</button>}
       {topics.length > 0 && <ul className="video-topics" aria-label="Suggested topics">{topics.map(topic => <li key={topic}>
         <button type="button" aria-pressed={brief.topic === topic} onClick={() => setBrief({ ...brief, topic })}>{topic}</button></li>)}</ul>}
-      <label>Your script{writer.models.length > 0 ? " (optional)" : ""}<textarea maxLength={12000} required={!writer.models.length} value={script} placeholder={writer.models.length ? "Leave this empty and the model writes it" : "Paste the words that will be spoken"} onChange={e => setScript(e.target.value)} /></label>
+      {!writer.models.length && scriptField}
       <div className="video-start-files"><strong>Your files (optional)</strong>
         <p className="small-copy">A face, logo, product pictures, clips or music. Only add people who agreed to be in this video.</p>
         <button type="button" className="button secondary" disabled={!!busy} onClick={() => picker.current?.click()}><Upload size={15} aria-hidden="true" />Add files</button>
@@ -153,14 +172,23 @@ function Start({ writer }: { writer: Writer }) {
           <select aria-label={`What is ${file.name}?`} value={role} onChange={e => change(index, { role: e.target.value as Role })}>{rolesFor(file.type).map(r => <option key={r} value={r}>{ROLES[r]}</option>)}</select>
           <input aria-label={`How to use ${file.name}`} maxLength={300} value={note} placeholder="How to use it (optional)" onChange={e => change(index, { note: e.target.value })} />
           <button type="button" className="icon-button" aria-label={`Remove ${file.name}`} onClick={() => setFiles(list => list.filter((_, i) => i !== index))}><Trash2 size={16} /></button></li>)}</ul>}
+        {keepable && <label className="task-check"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />Save my face, logo and music in the brand kit for next time</label>}
       </div>
-      <BriefFields brief={brief} onChange={setBrief} />
-      <WriterChoice writer={writer} />
-      <CheckerChoice writer={writer} />
-      <p className="small-copy">OpenFlow writes, plans, makes and checks the whole video by itself. The first video also downloads the voice, about 350 MB. You can change any scene afterwards.</p>
+      {kit && (kit.revision > 0 ? <div className="video-kit"><label className="task-check"><input type="checkbox" checked={useKit} onChange={e => setUseKit(e.target.checked)} />Use my brand kit</label>
+        {kit.assets.slice(0, 5).map(asset => <span key={asset.id} title={asset.name}><Thumb id={kit.id} asset={asset} /></span>)}
+        <Link className="text-link" href="/videos/brand">Edit</Link></div>
+        : <p className="small-copy"><Link className="text-link" href="/videos/brand">Set up a brand kit</Link> to reuse your face, logo, colors, voice and music in every video.</p>)}
+      <details className="video-more" open={more} onToggle={e => setMore(e.currentTarget.open)}><summary>More options</summary>
+        {writer.models.length > 0 && scriptField}
+        <BriefFields brief={brief} onChange={setBrief} />
+        <WriterChoice writer={writer} />
+        <CheckerChoice writer={writer} />
+      </details>
+      <p className="small-copy">{summary}</p>
       <div className="button-row"><button type="button" className="button secondary" disabled={!!busy || !brief.topic.trim()} onClick={() => void create(false)}>Go step by step</button>
-        <button className="button primary" disabled={!!busy}><Clapperboard size={15} aria-hidden="true" />{busy || "Make my video"}</button></div>
+        <button className="button primary" disabled={!!busy} onClick={e => { if (!e.currentTarget.form?.checkValidity()) flushSync(() => setMore(true)); }}><Clapperboard size={15} aria-hidden="true" />{busy || "Make my video"}</button></div>
     </form>
+    {tools && <ClipSetup tools={tools} onChanged={setTools} refresh={refreshTools} fail={fail} open={!making(tools) && tools.setup.possible} />}
     {videos && videos.length > 0 && <section className="card" aria-labelledby="videos-heading">
       <div className="card-heading"><h2 id="videos-heading">Your videos</h2></div>
       <ul className="video-list">{videos.map(video => <li key={video.id}>
@@ -255,6 +283,11 @@ function Studio({ id, writer }: { id: string; writer: Writer }) {
 
   const go = (next: number) => { setStep(next); requestAnimationFrame(() => heading.current?.focus()); };
   if (!video) return error ? <><p className="notice error" role="alert">{error}</p><Link className="text-link" href="/videos">← All videos</Link></> : <p className="loading">Loading this video…</p>;
+  if (id === BRAND_ID) return <div className="video-page">
+    <div className="video-title"><Link className="text-link" href="/videos">← All videos</Link><h2>Brand kit</h2></div>
+    {error && <p className="notice error" role="alert">{error}</p>}
+    <BrandKit {...{ video, writer, busy, edit, act, accept, fail }} go={() => undefined} />
+  </div>;
   const done = [!!video.script.trim(), video.assets.length > 0, video.scenes.length > 0, !!video.video];
   const open = [true, true, !!video.script.trim() || video.scenes.length > 0, video.scenes.length > 0 || !!video.job];
   const props: StepProps = { video, writer, busy, edit, act, accept, fail, go };
@@ -267,4 +300,15 @@ function Studio({ id, writer }: { id: string; writer: Writer }) {
       {step === 0 ? <ScriptStep {...props} /> : step === 1 ? <FilesStep {...props} /> : step === 2 ? <ScenesStep {...props} /> : <VideoStep {...props} />}
     </div>
   </div>;
+}
+
+/** Files and a style that every new video starts with. */
+function BrandKit(props: StepProps) {
+  const { video, edit, fail } = props;
+  const { tools } = useTools(fail);
+  return <>
+    <FilesList {...props} title="Your face, logo and music" hint="New videos start with these files. Changing them here does not change finished videos." />
+    {tools && <StyleOptions open style={video.style} tools={tools} hasMusic={video.assets.some(a => a.role === "music")} onChange={style => edit({ style })} />}
+    <p className="small-copy">Changes are saved by themselves.</p>
+  </>;
 }

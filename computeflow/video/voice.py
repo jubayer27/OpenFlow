@@ -144,6 +144,10 @@ class Narrator:
         return audio.astype(np.float32), match_words(text.split(), sounds, len(audio) / RATE)
 
 
+def speaks(voice: str, language: str) -> bool:
+    return voice in VOICES and VOICES[voice][1].lower().startswith(language.strip().lower())
+
+
 def voice_for(language: str) -> str:
     """The first voice of a language, or no voice when the language has none."""
     wanted = language.strip().lower()
