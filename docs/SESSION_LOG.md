@@ -365,3 +365,33 @@
 - The workflow proxy's refusal now names the limit that refused: tokens, dollars or time. Before, a dollar refusal was explained with token numbers, and could also be reported as a hold that settling would not cure. The body adds `remaining_micro_usd`, `requested_micro_usd` and `max_micro_usd`. Which calls are refused did not change.
 - Verification: 707 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 50 managed browser tests, Ruff, typecheck and the production build passed on Linux.
 - Exact next task: owner reviews the pull request, enters the cache-write price of each saved cloud model, and tries the version on macOS.
+
+## 2026-12-28 — CF-183 videos from a topic
+
+- Owner asked for a section that makes a complete video from a picked topic with an open video model. Work is on `claude/project-thread-jjzfuj` from `main` at 6def9d4. No paid or hosted call.
+- Added `computeflow/video/` and the Videos page. New dependencies: Pillow, NumPy, imageio-ffmpeg, kokoro-onnx (not on Intel Macs).
+- Tried on Linux without a graphics card: topic to finished file through the browser with the real Kokoro voice and a stand-in writing model that returned prepared text (21 s portrait video with a drawn face, logo, clip and music). ComfyUI 0.50.0 on the processor accepted all five job types; they stopped at the empty stand-in model files. A job without a model went through upload, queue, wait and download.
+- Not tried: the Wan 2.2 weights, a real language model writing a script or plan, macOS.
+- Faults found by the browser trial and fixed: photo thumbnails were missing, the file field showed twice, and an unreachable model was explained in internal words.
+- Verification: 741 Python tests passed and 15 skipped (skips need study records that are not in the repository or a PostgreSQL server); 52 managed browser tests, Ruff, typecheck and the production build passed on Linux.
+- Exact next task: run the Standard quality on a graphics card with one 30-second project, note time per clip and faults, then decide on Kandinsky 6.0 as a second engine.
+
+## 2026-12-28 — CF-183 videos without approvals
+
+- Owner decision: "i need automation not user interection in every scene to approve". Same branch and pull request. No paid or hosted call.
+- Added one-button runs (`POST /v1/videos/{id}/auto`), FLUX.2 Klein 4B stills before each new clip, "Must look like" files, and a judge (`computeflow/video/check.py`) that scores stills and clips and has failed ones made again: 4 still tries, 2 clip tries, best attempt kept and its fault reported.
+- Tried in the browser with stand-ins for Ollama and ComfyUI that returned prepared answers and files, and the real voice: topic and four files to a finished 21 s video, one still refused and redrawn. The real ComfyUI 0.50.0 accepted the picture job with 0, 1 and 2 references and stopped at the empty stand-in model files.
+- Not tried: FLUX.2 Klein or Wan weights, a real judge, macOS by hand.
+- Verification: 747 Python tests passed and 15 skipped, run in two parts (707 and 40); 53 managed browser tests in one run; Ruff, typecheck and the production build passed on Linux.
+- Exact next task: on a graphics card, run one 30-second project at Standard quality with `qwen3-vl:8b` as judge; note time per still and clip, how often the judge is wrong, and adjust the pass score of 7.
+
+## 2026-12-29 — CF-184 guided setup, brand kit and shorter start page
+
+- Owner said yes to three suggestions: a guided video model setup, a shorter start page and a saved brand kit. Same branch and pull request. No paid or hosted call.
+- Added `computeflow/video/setup.py` (hardware check, own ComfyUI 0.50.0, checked and resumable downloads), the quality "Moving pictures", smaller clips and FP16/BF16 files for Macs, `/v1/video-brand`, and the new start page.
+- Tried on Linux: the button installed the real ComfyUI and its packages; the engine started in 18 s with the processor option and stopped cleanly. The model download then failed as expected, because huggingface.co is blocked here, and the page said how to go on.
+- File sizes and SHA-256 values were read from the file lists on huggingface.co, and nine of them again from the single file pages.
+- Tried in CI on an Apple M1 (7 GB): installed in 15 s, started in 20 s with Apple graphics, and `flux2-vae.safetensors` came from huggingface.co and matched its hash.
+- Not tried: the large model files, any real picture or clip, an NVIDIA card.
+- Verification: 773 Python tests passed and 15 skipped; 55 managed browser tests, Ruff, typecheck and the production build passed on Linux. CI also installs and starts the engine on macOS (`scripts/check_video_engine.py`).
+- Exact next task: press **Set up AI clips** on the owner's computer, make one 30-second video with Moving pictures, and note download time, time per picture and faults.

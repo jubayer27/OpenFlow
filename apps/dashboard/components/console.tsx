@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowRight, ArrowUpRight, Beaker, Box, Check, ChevronRight, CircleDot, Copy,
+  ArrowRight, ArrowUpRight, Beaker, Box, Check, ChevronRight, CircleDot, Clapperboard, Copy,
   FileCheck2, FlaskConical, GitBranch, LayoutDashboard, List,
   FolderOpen, Menu, MessageSquare, Moon, Network, Play, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal,
   Sparkles, Square, Sun, Terminal, Workflow, Zap,
@@ -15,6 +15,7 @@ import ProviderGraph from "./provider-graph";
 import PairedGain from "./paired-gain";
 import Chat from "./chat";
 import CompoundWorkflow from "./compound-workflow";
+import Videos from "./videos";
 import LocalCompanion from "./local-companion";
 import Setup, { SETUP_KEY } from "./setup";
 import { LimitSettings } from "./allowance-meter";
@@ -24,6 +25,7 @@ const navigation = [
   { path: "", label: "Home", icon: LayoutDashboard },
   { path: "chat", label: "Chat", icon: MessageSquare },
   { path: "playground", label: "Tasks", icon: Play },
+  { path: "videos", label: "Videos", icon: Clapperboard },
   { path: "agent", label: "Agent", icon: Terminal },
   { path: "requests", label: "Results", icon: List },
   { path: "providers", label: "Connections", icon: Network },
@@ -45,6 +47,7 @@ const titles: Record<string, [string, string]> = {
   workflow: ["Compound workflow", "Split one complex task into parallel steps within a shared budget."],
   chat: ["Chat", ""],
   playground: ["Tasks", "Pick up previous work, use workspace files, or review an edit."],
+  videos: ["Videos", "Turn a topic into a finished video with your own files."],
   requests: ["Results", "Your saved answers, model choices, and usage."],
   "provider-graph": ["API Connection Graph", "Visualize connected providers, their models, and routing configuration."],
   providers: ["Connections", "The models OpenFlow can use."],
@@ -122,7 +125,7 @@ export default function Console({ route }: { route: string[] }) {
       <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-only" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={20} /></button><span>Workspace</span><ChevronRight size={13} /><strong>{title}</strong></div><div className="topbar-right"><button className="icon-button" aria-label={light ? "Use dark theme" : "Use light theme"} onClick={toggleTheme}>{light ? <Moon size={17} /> : <Sun size={17} />}</button></div></header>
       <main id="main-content">{page !== "" && <div className="page-heading"><div><h1>{route.length > 1 && page === "requests" ? "Request Inspector" : title}</h1>{subtitle && <p>{subtitle}</p>}</div></div>}
         <Notice error={health.error} />
-        {page === "" ? <Overview /> : page === "setup" ? <Setup /> : page === "agent" ? <LocalCompanion /> : page === "workflow" ? <CompoundWorkflow /> : page === "playground" ? route[1] === "advanced" ? <Playground /> : <TaskWorkspace key={route[1] ?? "new"} initialTaskId={taskId} demo={route[1] === "demo"} /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "provider-graph" ? <ProviderGraph /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "chat" ? <Chat /> : page === "paired-gain" ? <PairedGain /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
+        {page === "" ? <Overview /> : page === "setup" ? <Setup /> : page === "agent" ? <LocalCompanion /> : page === "videos" ? <Videos id={route[1]} /> : page === "workflow" ? <CompoundWorkflow /> : page === "playground" ? route[1] === "advanced" ? <Playground /> : <TaskWorkspace key={route[1] ?? "new"} initialTaskId={taskId} demo={route[1] === "demo"} /> : page === "requests" ? route[1] ? <Inspector id={route[1]} /> : <Requests /> : page === "traces" && route[1] ? <Inspector id={route[1]} traceOnly /> : page === "provider-graph" ? <ProviderGraph /> : page === "models" ? <Models /> : page === "providers" ? <Providers /> : page === "policies" ? <Policies /> : page === "budget-lab" ? <BudgetLab /> : page === "chat" ? <Chat /> : page === "paired-gain" ? <PairedGain /> : page === "experiments" ? route[1] ? <ExperimentResults id={route[1]} /> : <Experiments /> : page === "evidence" ? <Evidence /> : page === "settings" ? <Settings /> : <Empty title="Page not found" description="Use the sidebar to return to your workspace." />}
         <footer><span>AI answers can be wrong. Check important results.</span></footer>
       </main>
     </div>
@@ -161,6 +164,7 @@ function Overview() {
       <div className="workspace-shortcuts">
         <Link href="/chat"><MessageSquare size={19} aria-hidden="true" /><div><strong>Chat</strong><p>Ask a question or keep a conversation going.</p></div><ArrowRight size={17} aria-hidden="true" /></Link>
         <Link href="/playground" aria-label="Run a task"><Play size={19} aria-hidden="true" /><div><strong>Run a task</strong><p>Work with your files and review each edit.</p></div><ArrowRight size={17} aria-hidden="true" /></Link>
+        <Link href="/videos"><Clapperboard size={19} aria-hidden="true" /><div><strong>Make a video</strong><p>From a topic, a script and your files.</p></div><ArrowRight size={17} aria-hidden="true" /></Link>
         <Link href="/agent"><Terminal size={19} aria-hidden="true" /><div><strong>Use the agent</strong><p>Explore a project on this computer.</p></div><ArrowRight size={17} aria-hidden="true" /></Link>
       </div>
       <Link className="text-link" href="/playground/demo">Try a demo</Link>
@@ -394,8 +398,8 @@ function DeleteSavedData() {
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   return <div className="spaced"><Notice error={error} />{done && <p className="notice" role="status">{done}</p>}
-    {!confirming ? <button className="button secondary" onClick={() => { setDone(""); setConfirming(true); }}>Delete all chats, tasks and results</button>
-      : <><p className="small-copy">This removes every chat, task and answer. Costs, connections and settings stay. Backups and files saved in your workspace are not changed. This cannot be undone.</p>
+    {!confirming ? <button className="button secondary" onClick={() => { setDone(""); setConfirming(true); }}>Delete all chats, tasks, videos and results</button>
+      : <><p className="small-copy">This removes every chat, task, video and answer. Costs, connections and settings stay. Backups and files saved in your workspace are not changed. This cannot be undone.</p>
         <div className="button-row"><button className="button danger" disabled={busy} onClick={() => void remove()}>{busy ? "Deleting…" : "Delete everything"}</button>
           <button className="button secondary" disabled={busy} onClick={() => setConfirming(false)}>Keep my data</button></div></>}
   </div>;

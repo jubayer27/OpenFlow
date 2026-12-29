@@ -27,16 +27,27 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   if (process.env.COMPUTEFLOW_API_KEY) headers.Authorization = `Bearer ${process.env.COMPUTEFLOW_API_KEY}`;
   if (request.headers.get("last-event-id")) headers["Last-Event-ID"] = request.headers.get("last-event-id")!;
   if (request.headers.get("idempotency-key")) headers["Idempotency-Key"] = request.headers.get("idempotency-key")!;
+  if (request.headers.get("range")) headers.Range = request.headers.get("range")!;
+  // Files for a video can be large, so they pass through without being held in memory.
+  const upload = request.method === "POST" && path[1] === "videos" && path[3] === "assets" && path.length === 4;
+  if (upload) headers["Content-Type"] = "application/octet-stream";
+  const body = upload ? request.body
+    : ["POST", "PATCH", "PUT"].includes(request.method) ? await request.text() : undefined;
   try {
     const response = await fetch(`${base}/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`, {
       method: request.method, headers, cache: "no-store", signal: request.signal,
-      body: ["POST", "PATCH", "PUT"].includes(request.method) ? await request.text() : undefined,
-    });
-    return new Response(response.body, {
-      status: response.status,
-      headers: { "Content-Type": response.headers.get("content-type") || "application/json",
-        "Cache-Control": "no-cache", "X-Accel-Buffering": "no" },
-    });
+      body, ...(upload ? { duplex: "half" } : {}),
+    } as RequestInit);
+    const answer = new Headers({ "Content-Type": response.headers.get("content-type") || "application/json",
+      "Cache-Control": "no-cache", "X-Accel-Buffering": "no" });
+    if (response.headers.has("accept-ranges")) {
+      // A video player asks for parts of the file, so that the owner can jump to any scene.
+      for (const name of ["accept-ranges", "content-range", "content-length"]) {
+        const value = response.headers.get(name);
+        if (value) answer.set(name, value);
+      }
+    }
+    return new Response(response.body, { status: response.status, headers: answer });
   } catch {
     return Response.json({ detail: "ComputeFlow API is disconnected. Start the API on port 8000." }, { status: 502 });
   }
