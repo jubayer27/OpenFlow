@@ -3,9 +3,11 @@
 import hashlib
 import json
 import re
+import tempfile
 import threading
 import time
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -17,7 +19,7 @@ from PIL import Image
 from computeflow.api import app, get_experiments, get_service, get_store, get_videos
 from computeflow.contracts import Usage, message_text
 from computeflow.provider import ProviderObservation
-from computeflow.video import engine, media, script, voice
+from computeflow.video import browser, engine, media, script, voice
 from computeflow.video.projects import Asset, Brief, Project, Scene
 from computeflow.video.studio import VideoService
 from tests.test_connections import connection_config
@@ -25,8 +27,16 @@ from tests.test_connections import connection_config
 SCRIPT = "Bees can read a map.\n\nThe dance points to the food.\n\nWatch the next bee you meet."
 
 
+@pytest.fixture(scope="session")
+def chrome():
+    """The real graphics engine, downloaded once and kept for the next run."""
+    folder = Path(tempfile.gettempdir()) / "openflow-test-browser"
+    browser.install(folder, lambda _count: None, lambda: False)
+    return folder
+
+
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, chrome):
     monkeypatch.setenv("COMPUTEFLOW_COMPANION_ROOT", str(tmp_path))
     monkeypatch.setenv("COMPUTEFLOW_DATABASE_URL", f"sqlite:///{tmp_path / 'video.db'}")
     monkeypatch.setenv("COMPUTEFLOW_VAULT_PATH", str(tmp_path / "key"))
@@ -42,7 +52,11 @@ def client(tmp_path, monkeypatch):
     getters = (get_store, get_service, get_experiments, get_videos)
     for getter in getters:
         getter.cache_clear()
+    (tmp_path / "Videos").mkdir()
+    (tmp_path / "Videos" / "browser").symlink_to(chrome)
     with TestClient(app, base_url="http://127.0.0.1:8000") as test_client:
+        # No test may search the internet.
+        get_videos().save_settings(stock=False)
         yield test_client
     for getter in getters:
         getter.cache_clear()
@@ -103,6 +117,14 @@ def upload(client, video, path, role="other", name=None):
 
 def plan(client, video, **options):
     return client.post(f"/v1/videos/{video['id']}/scenes", json=options)
+
+
+def with_clips(client, video):
+    """Ask for a new AI clip in every scene that shows no file."""
+    scenes = [
+        s if s["asset_id"] else {**s, "visual": "generate", "graphic": None} for s in video["scenes"]
+    ]
+    return save(client, video, scenes=scenes)
 
 
 def render(client, video):
@@ -229,15 +251,16 @@ def test_plan_keeps_the_owners_words_and_uses_every_file():
             {"n": 1, "visual": "generate", "prompt": "a hive", "narration": "Changed words"},
             {"n": 9, "visual": "asset", "asset": "A9"},
         ],
-        "extra": [{"after": 0, "prompt": "a meadow"}, {"after": 0}, "junk"],
+        "extra": [{"after": 0, "show": "title", "heading": "Meet the bees"}, {"after": 0}, "junk"],
     })
-    scenes, review = script.read_scenes(answer, make_project(person, product), lines, improve=False)
+    means = script.Means(clips=True)
+    scenes, review, _ = script.read_scenes(answer, make_project(person, product), lines, False, means)
     assert review == ["Strong opening"]
     assert [s.narration for s in scenes if not s.added] == lines
     assert [s.added for s in scenes] == [True] + [False] * len(lines)
     assert {s.asset_id for s in scenes} >= {person.id, product.id}
     assert next(s for s in scenes if s.asset_id == person.id).visual == "presenter"
-    improved, _ = script.read_scenes(answer, make_project(), lines, improve=True)
+    improved, _, _ = script.read_scenes(answer, make_project(), lines, True, means)
     assert improved[1].narration == "Changed words"
 
 
@@ -301,7 +324,7 @@ def test_removing_a_file_releases_its_scene(client, picture):
     asset = video["assets"][0]["id"]
     assert video["scenes"][0]["asset_id"] == asset
     video = client.post(f"/v1/videos/{video['id']}/assets/{asset}/delete", json={}).json()
-    assert video["assets"] == [] and video["scenes"][0]["visual"] == "generate"
+    assert video["assets"] == [] and video["scenes"][0]["visual"] == "graphic"
     scenes = [{**video["scenes"][0], "asset_id": asset}]
     refused = client.patch(
         f"/v1/videos/{video['id']}", json={"revision": video["revision"], "scenes": scenes}
@@ -334,7 +357,8 @@ def connect_model(client, monkeypatch, answers, kind="ollama", price=0, *, visio
     return next(m["id"] for m in models if not m["synthetic"]), prompts
 
 
-def test_model_writes_topics_script_and_plan(client, monkeypatch):
+def test_model_writes_topics_script_and_plan(client, monkeypatch, comfy):
+    comfy()
     lines = script.split_script(SCRIPT)
     model, prompts = connect_model(client, monkeypatch, [
         '{"topics": ["How bees vote"]}', f"Narrator: {SCRIPT}",
@@ -462,17 +486,19 @@ def test_words_are_timed_even_when_numbers_sound_longer():
 # --- renders --------------------------------------------------------------------------------
 
 
-def test_render_without_a_video_engine_uses_files_and_text_cards(client, speech, picture, clip):
+def test_render_without_a_video_engine_uses_files_and_graphics(client, speech, picture, clip):
     video = new_video(client)
     video = upload(client, video, picture, "person").json()
     video = upload(client, video, clip, "footage").json()
     video = upload(client, video, picture, "logo", "logo.jpg").json()
     video = plan(client, video).json()
+    video["scenes"][2].update(visual="generate", graphic=None)
+    video = save(client, video, scenes=video["scenes"])
     video = render(client, video)
     assert video["job"]["status"] == "done", video["job"]
     made = video["video"]
     assert (made["width"], made["height"], made["current"]) == (270, 480, True)
-    assert [s["how"] for s in made["scenes"]] == ["photo", "file", "card_instead", "card"]
+    assert [s["how"] for s in made["scenes"]] == ["photo", "file", "graphic_instead", "graphic"]
     notes = {c["text"] for c in made["checks"] if not c["ok"]}
     assert any("no video model is ready" in n for n in notes)
     assert any("without lip-sync" in n for n in notes)
@@ -497,7 +523,7 @@ def test_render_with_the_engine_makes_clips_once(client, speech, picture, comfy)
     server = comfy(missing=[engine.PICTURE_MODEL[1]])
     video = new_video(client)
     video = upload(client, video, picture, "person").json()
-    video = plan(client, video).json()
+    video = with_clips(client, plan(client, video).json())
     video = render(client, video)
     assert video["job"]["status"] == "done", video["job"]
     assert [s["how"] for s in video["video"]["scenes"]] == ["speaks", "generated", "generated"]
@@ -518,7 +544,7 @@ def test_long_scene_continues_from_the_last_frame(client, comfy, monkeypatch):
     server = comfy(missing=[engine.SPEECH_MODEL[1], engine.PICTURE_MODEL[1]])
     monkeypatch.setitem(engine.CLIP, "standard", (24, 33))
     video = new_video(client, "One two three four five six seven eight nine ten.")
-    video = plan(client, video).json()
+    video = with_clips(client, plan(client, video).json())
     video = save(client, video, style={**video["style"], "voice": "none"})
     video = render(client, video)
     assert video["job"]["status"] == "done", video["job"]
@@ -528,7 +554,7 @@ def test_long_scene_continues_from_the_last_frame(client, comfy, monkeypatch):
 
 
 def engine_parts(video):
-    frames = round((video["video"]["scenes"][0]["seconds"] + 10 / media.FPS) * 24)
+    frames = round((video["video"]["scenes"][0]["seconds"] + 13 / media.FPS) * 24)
     return min(4, -(-frames // 33))
 
 
@@ -561,7 +587,7 @@ def test_render_can_be_stopped_and_nothing_else_changes_meanwhile(client, comfy,
 
     monkeypatch.setattr(engine.Engine, "_wait", wait)
     video = new_video(client)
-    video = plan(client, video).json()
+    video = with_clips(client, plan(client, video).json())
     video = save(client, video, style={**video["style"], "voice": "none"})
     route = f"/v1/videos/{video['id']}"
     assert client.post(f"{route}/render").status_code == 202
@@ -628,7 +654,7 @@ def test_one_request_goes_from_topic_to_a_checked_video(client, speech, picture,
     def answer(prompt):
         if "spoken script" in prompt:
             return SCRIPT
-        if "video editor" in prompt:
+        if "You direct" in prompt:
             return json.dumps({"review": ["Good"], "scenes": [
                 {"n": 1, "visual": "presenter", "asset": "A1"},
                 {"n": 2, "visual": "generate", "asset": "A1", "prompt": "a hive"},
@@ -666,7 +692,7 @@ def test_one_request_goes_from_topic_to_a_checked_video(client, speech, picture,
 
 def silent_plan(client, text="One short line."):
     video = new_video(client, text)
-    video = plan(client, video).json()
+    video = with_clips(client, plan(client, video).json())
     return save(client, video, style={**video["style"], "voice": "none"})
 
 

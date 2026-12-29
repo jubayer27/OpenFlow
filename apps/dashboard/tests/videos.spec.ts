@@ -12,9 +12,9 @@ async function picture(page: import("@playwright/test").Page) {
 }
 
 test("a pasted script and a picture become a finished video", async ({ page }) => {
-  test.setTimeout(90000);
-  // A closed port, so that a ComfyUI on this computer does not change the result.
-  await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", quality: "standard" } });
+  test.setTimeout(180000);
+  // A closed port and no photo search, so that neither this computer nor the internet changes the result.
+  await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", quality: "standard", stock: false } });
   await page.goto("/videos");
   await page.getByLabel("What is the video about?").fill("Why bees dance");
   await page.getByRole("button", { name: "Go step by step" }).click();
@@ -34,18 +34,33 @@ test("a pasted script and a picture become a finished video", async ({ page }) =
   await expect(first.getByLabel("Spoken words")).toHaveValue("Bees dance to share a map.");
   await expect(first.getByRole("combobox", { name: "Picture" })).toHaveValue("asset");
   await first.getByLabel("Text on screen (optional)").fill("The waggle dance");
+  // Any scene can become another graphic, with its own rows.
+  const second = page.getByRole("listitem", { name: "Scene 2" });
+  await second.getByRole("combobox", { name: "Picture" }).selectOption("graphic");
+  await second.getByLabel("Design").selectOption("steps");
+  await second.getByLabel("Text 1").fill("Sit still");
+  await second.getByLabel("Text 2").fill("Watch her turn");
+  await second.getByLabel("Symbol 2").fill("bee");
+  await expect(second.getByRole("button", { name: "Delete row 1" })).toHaveCount(0);
   await page.getByRole("button", { name: "Continue to the video" }).click();
   await expect(page.getByRole("button", { name: "Install the voice" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Make the video" })).toBeDisabled();
   await page.getByText("Look and sound").click();
   await page.getByRole("combobox", { name: "Voice" }).selectOption("none");
   await page.getByLabel("Between scenes").selectOption("cut");
+  await page.getByRole("combobox", { name: "Design" }).selectOption("vivid");
+  await page.getByRole("combobox", { name: "Music" }).selectOption("calm");
+  await page.getByLabel(/Sound effects/).fill("60");
   await page.getByRole("button", { name: "Make the video" }).click();
-  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 120000 });
   await expect(page.getByRole("list", { name: "Checks" })).toContainText("No black gaps");
   // The scene edit was saved before the render, and the player can jump to a later scene.
   const parts = page.getByRole("list", { name: "Scenes in this video" }).getByRole("listitem");
   await expect(parts.first()).toContainText("The waggle dance");
+  await expect(parts.nth(1)).toContainText("Animated graphic");
+  const saved = await (await page.request.get(`/api/v1/videos/${page.url().split("/").pop()}`)).json();
+  expect(saved.style).toMatchObject({ theme: "vivid", music: "calm", effects_volume: 60 });
+  expect(saved.scenes[1].graphic).toMatchObject({ kind: "steps", items: [{ text: "Sit still" }, { text: "Watch her turn", icon: "bee" }] });
   const source = await page.locator("video").getAttribute("src");
   const part = await page.request.get(source!, { headers: { Range: "bytes=100-199" } });
   expect(part.status()).toBe(206);
@@ -77,8 +92,8 @@ test("a paid model shows its limit and sends it with every request", async ({ pa
 });
 
 test("one button makes the whole video, and a refused file keeps the form", async ({ page }) => {
-  test.setTimeout(90000);
-  await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", quality: "standard" } });
+  test.setTimeout(180000);
+  await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", quality: "standard", stock: false } });
   // Other tests leave connections behind, and no real model may be called here.
   await page.route("**/api/v1/models", route => route.fulfill({ json: { models: [] } }));
   // The voice is a large download, so this run uses a language that has none.
@@ -102,13 +117,13 @@ test("one button makes the whole video, and a refused file keeps the form", asyn
   await page.getByRole("button", { name: "Remove broken.png" }).click();
   await page.getByRole("button", { name: "Make my video" }).click();
   await expect(page).toHaveURL(/\/videos\/vid-/);
-  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 120000 });
   await page.getByRole("button", { name: "3 Scenes" }).or(page.getByRole("button", { name: "Scenes", exact: true })).first().click();
   await expect(page.getByRole("listitem", { name: "Scene 1" }).getByLabel("Spoken words")).toHaveValue("Bees dance to share a map.");
   // The same run can be started from the files step of a project.
   await page.getByRole("button", { name: "Your files" }).click();
   await page.getByRole("button", { name: "Make the whole video" }).click();
-  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole("heading", { name: "Your video", exact: true })).toBeVisible({ timeout: 120000 });
 });
 
 test("a brand kit is saved from one video and used in the next", async ({ page }) => {
@@ -146,6 +161,7 @@ test("AI clips are set up with one button that shows what fits", async ({ page }
     job = { status: "running", percent: 12, message: "Downloading model file 1 of 6, 4.1 of 34.1 GB" };
     return route.fulfill({ status: 202, json: { started: true } }); });
   await page.goto("/videos");
+  await page.getByText("AI clips: not set up").click();
   await expect(page.getByText("NVIDIA GeForce RTX 3060 with 12 GB")).toBeVisible();
   await expect(page.getByRole("radio", { name: /Video clips.*Recommended/ })).toBeChecked();
   await page.getByRole("radio", { name: /Best video clips.*May not fit/ }).check();
@@ -154,4 +170,25 @@ test("AI clips are set up with one button that shows what fits", async ({ page }
   await expect(page.getByText("Downloading model file 1 of 6")).toBeVisible();
   await expect(page.getByRole("progressbar", { name: "Setup progress" })).toHaveAttribute("value", "12");
   expect(sent).toEqual({ choice: "pictures", speech: false });
+});
+
+test("free photos can be switched off, and a Pexels key is kept out of the page", async ({ page }) => {
+  await page.request.put("/api/v1/video-tools", { data: { engine_url: "http://127.0.0.1:1", stock: false } });
+  await page.goto("/videos");
+  await page.getByText("More options").click();
+  const photos = page.getByLabel("Use free photos and films from the internet");
+  await expect(photos).not.toBeChecked();
+  await photos.check();
+  await expect(page.getByText("Only a few search words from your script are sent.")).toBeVisible();
+  await page.getByText("Add films from Pexels").click();
+  await page.getByLabel("Pexels key").fill("not a key, but long enough");
+  await page.getByRole("button", { name: "Save key" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Pexels" })).toContainText("does not look like");
+  await page.getByLabel("Pexels key").fill("A1b2".repeat(10));
+  await page.getByRole("button", { name: "Save key" }).click();
+  await expect(page.getByText("Pexels films are on")).toBeVisible();
+  expect(await page.content()).not.toContain("A1b2A1b2");
+  await page.getByRole("button", { name: "Remove my Pexels key" }).click();
+  await photos.uncheck();
+  await expect(page.getByText("Add films from Pexels")).toHaveCount(0);
 });

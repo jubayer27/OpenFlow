@@ -37,7 +37,7 @@ hundred thousand million billion percent
 # Everyday words of scripts that the two libraries do not use themselves.
 _ALSO = {
     "ai": "robot", "algorithm": "gear", "anger": "angry", "app": "phone", "audience": "megaphone",
-    "bean": "beans", "bill": "receipt", "blood": "drop", "body": "heart", "boss": "briefcase",
+    "bean": "beans", "bee": "honeybee", "bill": "receipt", "blood": "drop", "body": "heart", "boss": "briefcase",
     "budget": "money", "business": "briefcase", "caffeine": "coffee", "cash": "money",
     "child": "teddy", "city": "cityscape", "climate": "thermometer", "code": "laptop",
     "company": "office", "computer": "laptop", "cost": "money", "country": "globe", "customer": "cart",
@@ -67,6 +67,7 @@ _ALSO = {
     "phone": "mobile", "alarm": "alarm clock", "temperature": "thermometer", "food": "hamburger",
     "glass": "tumbler", "friend": "handshake", "doctor": "stethoscope", "muscle": "biceps",
     "coffee": "beverage", "lock": "locked", "money": "money bag", "heart": "red heart",
+    "garden": "potted plant", "plant": "potted plant", "seed": "seedling", "sprout": "seedling", "wildflower": "blossom",
     "tree": "deciduous tree", "clock": "alarm clock", "dark": "moon", "ship": "rocket", "electricity": "voltage", "sugar": "candy",
     "win": "trophy", "winner": "trophy", "winter": "snowflake", "world": "globe", "write": "memo",
 }

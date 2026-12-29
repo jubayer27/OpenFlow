@@ -334,6 +334,7 @@ def mood_for(tone: str, topic: str) -> str:
         ("inspiring", "inspir motivat hope emotional success dream uplift proud story"),
         ("energetic", "energetic fast exciting bold sport tech startup ai launch gaming"),
     ):
-        if any(re.search(rf"\b{word}", text) for word in words.split()):
+        # Short words count only as whole words: "war" is not the start of "warm".
+        if any(re.search(rf"\b{word}" + r"\b" * (len(word) < 5), text) for word in words.split()):
             return mood
     return "upbeat"

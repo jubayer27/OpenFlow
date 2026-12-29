@@ -337,8 +337,8 @@ def _use_all_files(scenes: list[Scene], assets: list[Asset]) -> None:
     free = sorted((s for s in scenes if s.visual not in ("asset", "presenter")), key=worth)
     for asset in waiting[: len(free)]:
         person = asset.role == "person" and asset.kind == "image"
-        # A person needs a line to say.
-        scene = next((s for s in free if s.narration), free[0]) if person else free[0]
+        # A person needs a line to say, and says the first one that is left.
+        scene = next((s for s in scenes if s in free and s.narration), free[0]) if person else free[0]
         free.remove(scene)
         scene.asset_id = asset.id
         scene.graphic = None
@@ -360,8 +360,8 @@ def _own_choice(line: str, place: int, count: int, before: list[Scene], means: M
 
 
 def stock_words(line: str, topic: str) -> str:
-    """Search words when nobody chose any: what the line is about, or else the topic."""
-    found = symbols.content(line)
+    """Search words when nobody chose any: things in the line that can be seen, or else the topic."""
+    found = [word for word in symbols.content(line) if symbols.named(word)]
     return " ".join(found[:2] if len(found) >= 2 else [*found, *symbols.content(topic)][:2])
 
 

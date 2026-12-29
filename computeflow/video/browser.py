@@ -1,7 +1,7 @@
 """Draws the motion graphics: a page of our own in a headless Chrome, one picture per frame.
 
 Chrome (BSD licence) is asked for frame n, shows exactly that moment, and hands back the picture.
-The same scene therefore always gives the same film, however slow the computer is. Chrome is
+A slow computer therefore takes longer, and never drops a frame. Chrome is
 driven over two pipes, opens only local files, and cannot reach the network.
 """
 
