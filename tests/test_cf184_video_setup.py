@@ -16,6 +16,7 @@ from computeflow.video.projects import BRAND_ID
 from computeflow.video.studio import VideoService
 from tests.test_cf183_videos import (  # noqa: F401
     FakeComfy,
+    chrome,
     client,
     clip,
     comfy,
@@ -26,6 +27,7 @@ from tests.test_cf183_videos import (  # noqa: F401
     render,
     save,
     upload,
+    with_clips,
 )
 
 NVIDIA = {"kind": "nvidia", "name": "NVIDIA GeForce RTX 3090", "graphics_gb": 24.0, "memory_gb": 62.6}
@@ -311,7 +313,7 @@ def test_pictures_quality_makes_pictures_and_no_clips(client, comfy):  # noqa: F
     server = comfy()
     assert client.put("/v1/video-tools", json={"quality": "pictures"}).json()["quality"] == "pictures"
     video = new_video(client, "One line here.")
-    video = plan(client, video).json()
+    video = with_clips(client, plan(client, video).json())
     video = save(client, video, style={**video["style"], "voice": "none"})
     render(client, video)
     video = finished(client, video)
@@ -327,7 +329,7 @@ def test_missing_clip_model_still_gives_ai_pictures(client, comfy):  # noqa: F81
     missing = {name for ability in ("standard", "high") for _, name in engine.NEEDS[ability]}
     server = comfy(missing=missing)
     video = new_video(client, "One line here.")
-    video = plan(client, video).json()
+    video = with_clips(client, plan(client, video).json())
     video = save(client, video, style={**video["style"], "voice": "none"})
     render(client, video)
     assert finished(client, video)["video"]["scenes"][0]["how"] == "drawn"

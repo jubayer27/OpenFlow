@@ -2,14 +2,20 @@ export type Role = "person" | "logo" | "product" | "footage" | "music" | "other"
 export type Format = "portrait" | "landscape" | "square";
 export type Asset = { id: string; name: string; kind: "image" | "video" | "audio"; role: Role; note: string;
   width: number; height: number; seconds: number; has_sound: boolean };
-export type Scene = { id: string; narration: string; heading: string; visual: "generate" | "asset" | "presenter" | "card";
+export type Kind = "title" | "object" | "points" | "steps" | "number" | "bars" | "compare" | "quote" | "closing";
+export type Item = { text: string; icon: string; value: string };
+export type Graphic = { kind: Kind; icon: string; value: string; items: Item[]; better: 0 | 1 | null };
+export type Scene = { id: string; narration: string; heading: string; visual: "generate" | "asset" | "presenter" | "graphic" | "stock";
+  /** Without one, OpenFlow chooses a graphic from the spoken words. */
+  graphic: Graphic | null; search: string;
   asset_id: string | null; prompt: string; clip_start: number; clip_sound: boolean; animate: boolean; added: boolean; take: number };
 export type Brief = { topic: string; audience: string; tone: string; seconds: number; format: Format; language: string };
 export type Style = { accent: string; look: string; voice: string; captions: boolean; show_logo: boolean;
-  transition: "fade" | "slide" | "cut"; music_volume: number };
+  theme: "midnight" | "clean" | "vivid"; transition: "auto" | "fade" | "slide" | "cut";
+  music: "auto" | "none" | "upbeat" | "calm" | "inspiring" | "serious" | "energetic"; music_volume: number; effects_volume: number };
 export type Job = { status: "running" | "done" | "failed" | "cancelled"; percent: number; message: string };
 export type Result = { id: string; created_at: string; seconds: number; width: number; height: number; bytes: number; current: boolean;
-  checks: { ok: boolean; text: string }[]; scenes: { id: string; start: number; seconds: number; how: string; tries?: number }[] };
+  checks: { ok: boolean; text: string }[]; credits?: string[]; scenes: { id: string; start: number; seconds: number; how: string; tries?: number }[] };
 export type Video = { id: string; revision: number; brief: Brief; script: string; script_source: "none" | "ai" | "user"; review: string[];
   assets: Asset[]; scenes: Scene[]; style: Style; job: Job | null; video: Result | null };
 export type Edits = Partial<Pick<Video, "brief" | "script" | "scenes" | "style">>;
@@ -23,6 +29,8 @@ export type Setup = {
   job: { status: "running" | "failed" | "cancelled"; percent: number; message: string } | null };
 export type Tools = {
   engine_url: string; quality: Quality; managed: boolean; setup: Setup;
+  /** Whether free photo libraries may be asked, and whether a Pexels key is saved. */
+  stock: boolean; pexels: boolean; graphics: { installed: boolean; download_mb: number };
   engine: { connected: boolean; this_computer: boolean; apple?: boolean; version?: string; device?: string; memory_gb?: number;
     abilities: Partial<Record<"standard" | "high" | "picture" | "speech", Ability>> };
   voice: { supported: boolean; installed: boolean; download_mb: number; job: { status: "running" | "failed"; percent: number; message: string } | null };
@@ -33,6 +41,10 @@ export const ROLES: Record<Role, string> = { person: "Me or another person", log
   footage: "My video clip", music: "Music", other: "Something else" };
 export const FORMATS: Record<Format, string> = { portrait: "Portrait, for Shorts, Reels and TikTok",
   landscape: "Landscape, for YouTube", square: "Square, for feeds" };
+export const KINDS: Record<Kind, string> = { title: "Large heading", object: "One illustrated object", points: "List of points", steps: "Numbered steps",
+  number: "Big number", bars: "Bar chart", compare: "Two sides compared", quote: "Sentence, word by word", closing: "Closing scene" };
+export const THEMES: Record<Style["theme"], string> = { midnight: "Midnight, dark with a glow", clean: "Clean, light and calm", vivid: "Vivid, full of your color" };
+export const MUSIC: Record<Style["music"], string> = { auto: "Chosen to fit the script", upbeat: "Upbeat", calm: "Calm", inspiring: "Inspiring", serious: "Serious", energetic: "Energetic", none: "No music" };
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
 /** The kind of AI pictures that this installation makes now. */

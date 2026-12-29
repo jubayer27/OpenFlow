@@ -6,11 +6,11 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { flushSync } from "react-dom";
 import { Check, Clapperboard, Film, Lightbulb, Trash2, Upload } from "lucide-react";
 import { api, type Model } from "../lib/api";
-import { type Brief, type Edits, FORMATS, type Format, guessRole, making, type Role, ROLES, rolesFor, sendFile, type Video, type VideoSummary } from "../lib/videos";
+import { type Brief, type Edits, FORMATS, type Format, guessRole, type Role, ROLES, rolesFor, sendFile, type Style, THEMES, type Video, type VideoSummary } from "../lib/videos";
 import { FilesList, FilesStep, ScriptStep, Thumb } from "./video-script";
 import ScenesStep from "./video-scenes";
 import VideoStep, { StyleOptions } from "./video-result";
-import ClipSetup, { useTools } from "./video-setup";
+import ClipSetup, { StockOptions, useTools } from "./video-setup";
 
 const LANGUAGES = ["English", "Spanish", "French", "Hindi", "Italian", "Portuguese", "Arabic", "Bengali", "German", "Malay"];
 const STEPS = ["Script", "Your files", "Scenes", "Video"];
@@ -93,6 +93,7 @@ export const writerBody = (writer: Writer) => ({ model: writer.model?.id, usd_ca
 
 function Start({ writer }: { writer: Writer }) {
   const router = useRouter();
+  const [theme, setTheme] = useState<Style["theme"] | "">("");
   const [brief, setBrief] = useState<Brief>({ topic: "", audience: "", tone: "clear and friendly", seconds: 45, format: "portrait", language: "English" });
   const [topics, setTopics] = useState<string[]>([]);
   const [videos, setVideos] = useState<VideoSummary[] | null>(null);
@@ -122,7 +123,8 @@ function Start({ writer }: { writer: Writer }) {
     try {
       let video = await api<Video>(`/v1/videos?brand=${!!kit?.revision && useKit}`, brief);
       id = video.id;
-      if (script.trim()) video = await api<Video>(`/v1/videos/${id}`, { revision: video.revision, script }, "PATCH");
+      const changes = { ...(script.trim() ? { script } : {}), ...(theme ? { style: { ...video.style, theme } } : {}) };
+      if (Object.keys(changes).length) video = await api<Video>(`/v1/videos/${id}`, { revision: video.revision, ...changes }, "PATCH");
       for (const { file, role, note } of files) {
         try { video = await sendFile(id, file, percent => setBusy(`Adding ${file.name}, ${percent}%`), role); }
         catch (e) { throw new Error(`${file.name}: ${(e as Error).message}`); }
@@ -147,11 +149,13 @@ function Start({ writer }: { writer: Writer }) {
 
   const scriptField = <label>Your script{writer.models.length > 0 ? " (optional)" : ""}<textarea maxLength={12000} required={!writer.models.length} value={script} placeholder={writer.models.length ? "Leave this empty and the model writes it" : "Paste the words that will be spoken"} onChange={e => setScript(e.target.value)} /></label>;
   const named = (model: Model) => `${model.provider_model_id || model.id}${model.local ? " on this computer" : ""}`;
+  const downloads = !tools ? [] : [tools.graphics.installed ? "" : `the graphics engine, ${tools.graphics.download_mb} MB,`,
+    tools.voice.installed || !tools.voice.supported ? "" : `the voice, ${tools.voice.download_mb} MB`].filter(Boolean).map((text, i, all) => all.length === 1 ? text.replace(/,$/, "") : text);
   const summary = [`${brief.seconds < 120 ? `${brief.seconds} seconds` : `${brief.seconds / 60} minutes`}, ${brief.format}, ${brief.language || "no language"}.`,
     writer.model ? `Written by ${named(writer.model)}${needsCap(writer) ? `, for at most $${writer.cap} a step` : ""}.` : "",
     writer.checker ? `Checked by ${named(writer.checker)}${paid(writer.checker) ? `, for at most $${writer.checkCap} a video` : ""}.` : "",
-    tools && !tools.voice.installed && tools.voice.supported ? `The first video also downloads the voice, ${tools.voice.download_mb} MB.` : "",
-    tools && !making(tools) ? "Scenes without your files are text cards until AI clips are set up." : ""].filter(Boolean).join(" ");
+    "With animated graphics, music and sound effects.",
+    downloads.length ? `The first video also downloads ${downloads.join(" and ")}.` : ""].filter(Boolean).join(" ");
   return <div className="video-page">
     {error && <p className="notice error" role="alert">{error}</p>}
     <form className="card padded" onSubmit={(event: FormEvent) => { event.preventDefault(); void create(true); }}>
@@ -181,14 +185,16 @@ function Start({ writer }: { writer: Writer }) {
       <details className="video-more" open={more} onToggle={e => setMore(e.currentTarget.open)}><summary>More options</summary>
         {writer.models.length > 0 && scriptField}
         <BriefFields brief={brief} onChange={setBrief} />
+        <label>Design<select value={theme || (useKit && kit?.style.theme) || "midnight"} onChange={e => setTheme(e.target.value as Style["theme"])}>{Object.entries(THEMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <WriterChoice writer={writer} />
         <CheckerChoice writer={writer} />
       </details>
+      {tools && <StockOptions tools={tools} onSaved={setTools} fail={fail} />}
       <p className="small-copy">{summary}</p>
       <div className="button-row"><button type="button" className="button secondary" disabled={!!busy || !brief.topic.trim()} onClick={() => void create(false)}>Go step by step</button>
         <button className="button primary" disabled={!!busy} onClick={e => { if (!e.currentTarget.form?.checkValidity()) flushSync(() => setMore(true)); }}><Clapperboard size={15} aria-hidden="true" />{busy || "Make my video"}</button></div>
     </form>
-    {tools && <ClipSetup tools={tools} onChanged={setTools} refresh={refreshTools} fail={fail} open={!making(tools) && tools.setup.possible} />}
+    {tools && <ClipSetup tools={tools} onChanged={setTools} refresh={refreshTools} fail={fail} />}
     {videos && videos.length > 0 && <section className="card" aria-labelledby="videos-heading">
       <div className="card-heading"><h2 id="videos-heading">Your videos</h2></div>
       <ul className="video-list">{videos.map(video => <li key={video.id}>

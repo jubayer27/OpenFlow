@@ -52,7 +52,7 @@ export default function ClipSetup({ tools, onChanged, refresh, fail, open }: { t
 
   const name = setup.computer.name.replace(/^(cuda:\d+|mps)\s*/i, "") || "This computer";
   return <details className="card padded video-setup" open={open || running || undefined}>
-    <summary>AI clips: {running ? "being set up" : makes ? `ready, ${CHOICES[makes][2]}` : "not set up"}</summary>
+    <summary>AI clips, optional: {running ? "being set up" : makes ? `ready, ${CHOICES[makes][2]}` : "not set up"}</summary>
     {running ? <div className="video-progress"><progress max={100} value={setup.job!.percent} aria-label="Setup progress" />
       <p role="status">{setup.job!.message}</p>
       <p className="small-copy">You can use OpenFlow in the meantime. Keep it open until this is done.</p>
@@ -70,13 +70,35 @@ export default function ClipSetup({ tools, onChanged, refresh, fail, open }: { t
         {full && !choice?.ready && <p className="notice">This disk has {setup.disk_free_gb} GB free, which is too little for this choice.</p>}
         {chosen && !(choice?.ready && !speech && chosen === makes) && <button type="button" className="button primary" disabled={busy || (full && !choice?.ready)} onClick={() => void start()}><Download size={15} aria-hidden="true" />{choice?.ready && !speech ? "Use this" : "Set up AI clips"}</button>}
       </> : <p className="small-copy">{engine.connected && !engine.this_computer ? `Connected to ComfyUI ${engine.version} on ${new URL(tools.engine_url).host}. Download missing files on that computer.`
-        : "This computer has no graphics card that can make AI clips. Your files and text cards still work. For AI clips, use another computer or rent one, and enter its address below."}</p>}
+        : "This computer has no graphics card that can make AI clips. Animated graphics, free photos and your files still work. For AI clips, use another computer or rent one, and enter its address below."}</p>}
     </>}
     <EngineAddress tools={tools} onSaved={onChanged} fail={fail} />
     {tools.managed && !running && (removing ? <div className="video-confirm"><button type="button" className="button danger small" disabled={busy} onClick={() => void run(async () => { onChanged(await api<Tools>("/v1/video-tools/setup/remove", {})); setRemoving(false); })}>Delete the models</button>
       <button type="button" className="button secondary small" onClick={() => setRemoving(false)}>Keep</button></div>
       : <button type="button" className="text-button" onClick={() => setRemoving(true)}>Remove AI clips from this computer</button>)}
   </details>;
+}
+
+/** Real photos and films from the internet. Only the search words are sent. */
+export function StockOptions({ tools, onSaved, fail }: { tools: Tools; onSaved: (tools: Tools) => void; fail: (e: unknown) => void }) {
+  const [key, setKey] = useState("");
+  /** The new choice, shown while it is being saved. */
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function save(changes: object) {
+    setBusy(true);
+    try { onSaved(await api<Tools>("/v1/video-tools", changes, "PUT")); setKey(""); } catch (e) { fail(e); } finally { setBusy(false); setWanted(null); }
+  }
+  return <div className="video-stock">
+    <label className="task-check"><input type="checkbox" checked={wanted ?? tools.stock} disabled={busy} onChange={e => { setWanted(e.target.checked); void save({ stock: e.target.checked }); }} />Use free photos and films from the internet</label>
+    {tools.stock && <><p className="small-copy">Only a few search words from your script are sent. Photos come from <a className="text-link" href="https://openverse.org" target="_blank" rel="noreferrer">Openverse</a>, which does not endorse OpenFlow, under licences that allow commercial use{tools.pexels ? <>, and first from <a className="text-link" href="https://www.pexels.com" target="_blank" rel="noreferrer">Pexels</a></> : ""}.</p>
+      <details><summary>{tools.pexels ? "Pexels films are on" : "Add films from Pexels"}</summary>
+        {tools.pexels ? <button type="button" className="text-button" disabled={busy} onClick={() => void save({ pexels_key: "" })}>Remove my Pexels key</button>
+          : <><p className="small-copy">Pexels has free films that fit most topics. Create a free key at <a className="text-link" href="https://www.pexels.com/api/" target="_blank" rel="noreferrer">pexels.com/api</a> and paste it here. It stays on this computer.</p>
+            <div className="form-grid"><label>Pexels key<input type="password" autoComplete="off" maxLength={100} value={key} onChange={e => setKey(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} /></label>
+              <button type="button" className="button secondary" disabled={busy || key.trim().length < 20} onClick={() => void save({ pexels_key: key.trim() })}>Save key</button></div></>}</details></>}
+  </div>;
 }
 
 function EngineAddress({ tools, onSaved, fail }: { tools: Tools; onSaved: (tools: Tools) => void; fail: (e: unknown) => void }) {

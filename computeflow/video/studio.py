@@ -3,11 +3,13 @@
 import asyncio
 import hashlib
 import os
+import queue
 import re
 import shutil
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,8 +18,8 @@ from uuid import uuid4
 import numpy as np
 from fastapi import HTTPException
 
+from computeflow.video import browser, direct, media, script, setup, sound, stock, voice
 from computeflow.video import engine as engines
-from computeflow.video import media, script, setup, voice
 from computeflow.video.check import Checker, Verdict
 from computeflow.video.engine import Cancelled, Engine, EngineError
 from computeflow.video.media import FPS, MediaError
@@ -32,18 +34,28 @@ from computeflow.video.projects import (
     Scene,
     Style,
     now,
+    write_private,
 )
 from computeflow.video.script import fingerprint
 
 # Raise this when the drawing changes, so that saved scenes are made again.
-LOOK = 1
+LOOK = 2
 LEAD, TAIL = 0.25, 0.45
 SHORTEST, SILENT_SCENE = 2.0, 3.0
 LONGEST_CLIP_SOUND = 90.0
 MAX_PARTS = 4
 # Clips take minutes and pictures take seconds, so faults should be found in the picture.
 PICTURE_TRIES, CLIP_TRIES = 4, 2
-TRANSITION_FRAMES = {"fade": 10, "slide": 12, "cut": 0}
+TRANSITION_FRAMES = {"auto": 13, "fade": 10, "slide": 12, "cut": 0}
+# With "auto", neighbouring cuts look different. The names are those of ffmpeg's xfade.
+TRANSITIONS = ("smoothleft", "circleopen", "smoothup", "fade", "slideleft", "smoothdown")
+# Speech sits in front of everything else: less rumble and mud, more presence, an even level.
+VOICE_SOUND = (
+    "highpass=f=75,equalizer=f=260:t=q:w=1:g=-2,equalizer=f=3400:t=q:w=0.9:g=2.5,"
+    "treble=g=2:f=8500,acompressor=threshold=0.09:ratio=3:attack=6:release=140:makeup=2,"
+    "deesser=i=0.35"
+)
+STOCK_TRIES = 3
 MAX_UPLOAD_BYTES = 1_000_000_000
 MEDIA_SUFFIXES = {
     ".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4", ".webm": "video/webm",
@@ -65,6 +77,7 @@ def plan_key(project: Project) -> str:
         project.style.model_dump(),
         [scene.model_dump(exclude={"added"}) for scene in project.scenes],
         [(a.id, a.role) for a in project.assets if a.role in ("logo", "music")],
+        project.mood,
     )
 
 
@@ -82,6 +95,8 @@ class Take:
     how: str = ""
     first: Path | None = None  # the picture a new clip starts from
     checks: list["Shot"] = field(default_factory=list)
+    found: stock.Found | None = None  # the free photo or film that `clip` or `first` shows
+    drawing: dict = field(default_factory=dict)  # what the page draws
     start: float = 0.0
     file: Path | None = None
     key: str = ""
@@ -114,6 +129,8 @@ class VideoService:
         self._setup_stop = threading.Event()
         self._task: asyncio.Task | None = None
         self._voice_task: asyncio.Task | None = None
+        self.browser_folder = self.store.root / "browser"
+        self.library = stock.Library()
         self._running: str | None = None
         self._stop = threading.Event()
         self._closing = threading.Event()
@@ -128,6 +145,7 @@ class VideoService:
             "quality": quality if quality in ("pictures", "standard", "high") else "standard",
             # OpenFlow's own ComfyUI, or one that the owner runs at `engine_url`.
             "managed": bool(saved.get("managed")) and self.own_engine.installed,
+            "stock": saved.get("stock") is not False,
         }
 
     def save_settings(self, **changes) -> dict:
@@ -158,6 +176,11 @@ class VideoService:
         settings = self.settings()
         return {
             **settings,
+            "pexels": self.pexels_key() is not None,
+            "graphics": {
+                "installed": browser.installed(self.browser_folder),
+                "download_mb": round(browser.download_bytes() / 1e6),
+            },
             "engine": (status := self.engine_status()),
             "setup": {**self.setup_options(status), "job": job},
             "voice": {
@@ -171,6 +194,31 @@ class VideoService:
                 for key, (name, language, _) in voice.VOICES.items()
             ],
         }
+
+    # --- free photos and films --------------------------------------------------------------
+
+    def pexels_key(self) -> str | None:
+        """The owner's key, readable by nobody else on this computer."""
+        try:
+            return (self.store.root / "pexels.key").read_text().strip() or None
+        except FileNotFoundError:
+            return None
+
+    def save_pexels_key(self, key: str) -> None:
+        path = self.store.root / "pexels.key"
+        if not key:
+            path.unlink(missing_ok=True)
+            return
+        if not re.fullmatch(r"[A-Za-z0-9]{20,100}", key):
+            raise ValueError("This does not look like a Pexels key")
+        self.store.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(path, key.encode())
+
+    def means(self) -> script.Means:
+        """What a scene plan may use on this computer."""
+        abilities = self.engine_status()["abilities"]
+        ready = any(abilities.get(name, {}).get("ready") for name in ("picture", "standard", "high"))
+        return script.Means(clips=ready, stock=self.settings()["stock"])
 
     def install_voice(self) -> None:
         if not voice.supported():
@@ -469,7 +517,7 @@ class VideoService:
             project.assets = [a for a in project.assets if a.id != asset_id]
             for scene in project.scenes:
                 if scene.asset_id == asset_id:
-                    scene.asset_id, scene.visual = None, "generate"
+                    scene.asset_id, scene.visual = None, "graphic"
                     scene.clip_sound = scene.animate = False
                     scene.prompt = scene.prompt or scene.narration
 
@@ -612,12 +660,19 @@ class VideoService:
 
     def _render(self, project: Project, checker: Checker | None = None) -> None:
         work = self.store.folder(project.id) / "work"
-        for name in ("clips", "scenes", "joined", "notes"):
+        for name in ("clips", "scenes", "joined", "notes", "stock"):
             (work / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         size = media.SIZES[project.brief.format]
         steps = len(project.scenes)
         assets = {asset.id: asset for asset in project.assets}
 
+        browser.install(
+            self.browser_folder,
+            lambda count: self._report(
+                project.id, 0, f"Getting the graphics engine, {100 * count // browser.download_bytes()}%"
+            ),
+            self._stop.is_set,
+        )
         takes: list[Take] = []
         for index, scene in enumerate(project.scenes):
             self._check_stop()
@@ -639,12 +694,9 @@ class VideoService:
             if managed:
                 self.own_engine.stop()
 
+        self._find_stock(project, takes, checker, work)
         tail = TRANSITION_FRAMES[project.style.transition]
-        for take in takes:
-            self._check_stop()
-            n = take.index + 1
-            self._report(project.id, 0.75 + 0.12 * take.index / steps, f"Editing {n} of {steps}")
-            self._compose(project, take, size, tail, work / "scenes", last=n == steps)
+        self._draw_all(project, takes, size, tail, work / "scenes")
 
         self._report(project.id, 0.88, "Joining the scenes")
         joined = self._join(project, takes, tail, work / "joined")
@@ -764,12 +816,12 @@ class VideoService:
                 return "photo_moved" if photo and "picture" not in ready else "generated"
             if "picture" in ready:
                 return "drawn"
-            return "file_instead" if photo else "card_instead"
+            return "file_instead" if photo else "graphic_instead"
         if photo and quality and (speaks or scene.animate):
             return "photo_moved"
         if asset and asset.kind != "audio":
             return "photo" if scene.visual == "presenter" and photo else "file"
-        return "card" if scene.visual == "card" else "card_instead"
+        return scene.visual if scene.visual in ("graphic", "stock") else "graphic_instead"
 
     def _until_good(
         self, project: Project, takes: list[Take], make, checker: Checker | None, tries: int,
@@ -946,118 +998,213 @@ class VideoService:
                 os.replace(whole, clip)
         return clip
 
-    def _compose(
-        self, project: Project, take: Take, size, tail: int, folder: Path, *, last: bool
+    def _find_stock(
+        self, project: Project, takes: list[Take], checker: Checker | None, work: Path
     ) -> None:
-        """Put picture, heading, logo and captions of one scene into one silent clip."""
-        scene, asset, style = take.scene, take.asset, project.style
+        """Give scenes a free photo or film that fits. A scene without one becomes a graphic."""
+        # A scene that waits for a video model can show a real picture until there is one.
+        waiting = [
+            t for t in takes
+            if t.how == "stock" or t.how == "graphic_instead" and t.scene.graphic is None
+        ]
+        folder, online = work / "stock", self.settings()["stock"]
+        self.library.key, self.library.failure = self.pexels_key() or "", ""
+        used: set[str] = set()
+        for done, take in enumerate(waiting):
+            self._check_stop()
+            scene = take.scene
+            if online:
+                self._report(
+                    project.id, 0.75 + 0.05 * done / len(waiting),
+                    f"Looking for photos, {done + 1} of {len(waiting)}",
+                )
+                query = scene.search or script.stock_words(scene.narration, project.brief.topic)
+                found = [
+                    item for item in self.library.search(query, project.brief.format, take.seconds, folder)
+                    if item.url not in used
+                ]
+                # "Another picture" skips the ones that were shown before.
+                found = found[(scene.take - 1) % len(found) :] if found else []
+                for item in found[:STOCK_TRIES]:
+                    file = self.library.fetch(item, folder, self._stop.is_set)
+                    if file is None:
+                        continue
+                    if checker:
+                        order = f"A photo or film of: {query}"
+                        verdict = checker.judge(file, order, scene.narration, None, "picture", work / "notes")
+                        if verdict and not verdict.passed:
+                            continue
+                    used.add(item.url)
+                    take.found, take.how = item, "stock"
+                    if item.kind == "video":
+                        take.clip = file
+                    else:
+                        take.first = file
+                    break
+            if take.found is None and take.how == "stock":
+                take.how = "graphic"
+
+    def _spec(self, project: Project, take: Take, last: bool, seen: set[str]) -> dict:
+        """Everything the page needs to draw a scene, except for pictures."""
+        scene, style, seconds = take.scene, project.style, take.seconds
+        words = [(w, round(a, 3), round(b, 3)) for w, a, b in take.words]
+        if take.how in ("graphic", "graphic_instead"):
+            graphic, heading = scene.graphic, scene.heading
+            if graphic is None:
+                heading, graphic = direct.graphic_for(
+                    scene.narration or heading, take.index, len(project.scenes)
+                )
+                heading = scene.heading or heading
+            if graphic.kind != "quote" and not heading and not graphic.items:
+                heading = direct.headline(scene.narration)
+            shown = scene.model_copy(update={"heading": heading})
+            data = direct.draw(shown, graphic, words, seconds, seen)
+        else:
+            data = {"kind": "media", "title": scene.heading}
+        same = " ".join(direct.symbols.tokens(data["title"])) == " ".join(direct.symbols.tokens(scene.narration))
+        # Captions would only repeat a line that already stands there in full.
+        quiet = data["kind"] != "media" and same
+        size = media.SIZES[project.brief.format]
+        # A big number or a strong sentence gets the owner's color behind it, as a change of pace.
+        theme = style.theme
+        if data["kind"] in ("number", "quote"):
+            theme = "midnight" if theme == "vivid" else "vivid"
+        return data | {
+            "fps": FPS, "frames": take.frames, "offset": round(take.start, 3), "index": take.index,
+            "last": last, "theme": theme, "colors": direct.colors(media.rgb(style.accent)),
+            "words": words,
+            "captions": media.captions(words, seconds, size) if style.captions and not quiet else [],
+        }
+
+    def _draw_all(
+        self, project: Project, takes: list[Take], size, tail: int, folder: Path
+    ) -> None:
+        """Draw all scenes, several at a time, because each one waits for its own Chrome."""
         # The newest one, because a file added to this video wins over the one from the brand kit.
         logo = next(
             (a for a in reversed(project.assets) if a.role == "logo" and a.kind == "image"), None
-        )
-        if not style.show_logo or (asset and logo and asset.id == logo.id):
-            logo = None
-        card = take.how in ("card", "card_instead")
-        heading, words = scene.heading, take.words if style.captions else []
-        if card and not heading:
-            # The spoken line itself is the picture, so captions would only repeat it.
-            heading, words = scene.narration, []
-        take.key = fingerprint(
-            LOOK, size, take.frames, tail, words, take.how, take.clip and take.clip.name, take.index % 12, last,
-            *([take.first.name] if take.how == "drawn" else []),
-            heading, scene.clip_start,
-            asset and asset.file, asset and asset.role, logo and logo.file, style.accent,
-        )
-        take.file = folder / f"{take.key}.mp4"
-        if take.file.exists():
+        ) if project.style.show_logo else None
+        todo: queue.SimpleQueue[Take] = queue.SimpleQueue()
+        seen: set[str] = set()
+        count = 0
+        for take in takes:
+            take.drawing = self._spec(project, take, take.index == len(takes) - 1, seen)
+            mark = logo if logo and not (take.asset and take.asset.id == logo.id) else None
+            take.key = fingerprint(
+                LOOK, size, tail, take.drawing, take.how, take.clip and take.clip.name,
+                take.first and take.first.name, take.scene.clip_start,
+                take.asset and take.asset.file, take.asset and take.asset.role, mark and mark.file,
+            )
+            take.file = folder / f"{take.key}.mp4"
+            if not take.file.exists():
+                todo.put(take)
+                count += 1
+        if not count:
             return
-        frames, width, height = take.frames + tail, *size
-        accent = media.rgb(style.accent)
-        inputs: list = []
-        stills = None
-        loop = asset and asset.kind == "video" and take.clip is None
-        film = take.clip or (self.asset_path(project.id, asset) if loop else None)
-        if film:
-            info = media.probe(film)
-            inputs = [
-                *(["-stream_loop", "-1", "-ss", f"{_start(scene, asset):.3f}"] if loop else []),
-                *media.source(film),
-            ]
-            first = media.film_filter(info, size, crop=take.clip is not None)
-        else:
-            if card:
-                room = (round(width * 1.12), round(height * 1.12))
-                picture = media.backdrop(room, accent, take.index)
-            else:
-                drawn = take.how == "drawn"
-                picture = media.canvas(
-                    take.first if drawn else self.asset_path(project.id, asset),
-                    size, accent, take.index,
-                    whole=not drawn and asset.role in ("logo", "product"),
-                )
-            move = 0 if card or take.how == "photo" else take.index
-            stills = media.camera(picture, size, frames, move)
-            inputs = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
-                      "-r", FPS, "-i", "pipe:0"]
-            first = "format=gbrp"
-        chain = [
-            (f"[0:v]{first},fps={FPS},tpad=stop_mode=clone:stop_duration=30,"
-            f"trim=end_frame={frames},setpts=PTS-STARTPTS[v0]")
-        ]
-        layers = 0
+        done, failed = [0], threading.Event()
 
+        def stop() -> bool:
+            return self._stop.is_set() or failed.is_set()
+
+        def work() -> None:
+            try:
+                with browser.Stage(self.browser_folder, size, stop) as stage:
+                    while not stop():
+                        try:
+                            take = todo.get_nowait()
+                        except queue.Empty:
+                            return
+                        self._compose(project, take, size, tail, folder, logo, stage, stop)
+                        done[0] += 1
+            except BaseException:
+                failed.set()
+                raise
+
+        workers = min(count, max(1, min(4, (os.cpu_count() or 2) // 2)))
+        with ThreadPoolExecutor(workers) as pool:
+            jobs = [pool.submit(work) for _ in range(workers)]
+            while wait(jobs, timeout=0.5).not_done:
+                self._report(
+                    project.id, 0.80 + 0.08 * done[0] / count, f"Drawing scene {min(count, done[0] + 1)} of {count}"
+                )
+        errors = [error for job in jobs if (error := job.exception())]
+        if errors:
+            # A worker that was only told to stop says less than the one that failed.
+            raise next((e for e in errors if not isinstance(e, Cancelled)), errors[0])
+        self._check_stop()
+
+    def _compose(
+        self, project: Project, take: Take, size, tail: int, folder: Path, logo: Asset | None,
+        stage: browser.Stage, stop: Callable[[], bool],
+    ) -> None:
+        """Draw one scene, with its film, photo or logo, into one silent clip."""
+        asset, frames = take.asset, take.frames + tail
+        data = dict(take.drawing)
         with _scratch(folder) as scratch:
-            def add(picture, x: int, y: int, *, enters: bool) -> None:
-                nonlocal layers
-                layers += 1
-                path = scratch / f"layer{layers}.png"
-                picture.save(path, compress_level=1)
-                inputs.extend(["-loop", "1", "-framerate", FPS, "-i", path])
-                fade = ",fade=t=in:st=0.05:d=0.3:alpha=1" if enters else ""
-                drop = f"+{height // 40}*pow(1-min(1\\,t/0.45)\\,3)" if enters else ""
-                chain.append(f"[{layers}:v]format=rgba{fade}[l{layers}]")
-                chain.append(
-                    f"[v{layers - 1}][l{layers}]overlay=x={x}:y='{y}{drop}':format=gbrp:"
-                    f"shortest=0:eof_action=repeat[v{layers}]"
+            loop = asset is not None and asset.kind == "video" and take.how == "file"
+            film = self.asset_path(project.id, asset) if loop else take.clip
+            if data["kind"] != "media":
+                pass
+            elif film:
+                repeat = loop or take.found is not None
+                begin = _start(take.scene, asset) if loop else 0.0
+                media.ffmpeg(
+                    [*(["-stream_loop", "-1"] if repeat else []), "-ss", f"{begin:.3f}",
+                     *media.source(film), "-filter_complex",
+                     (f"[0:v]{media.film_filter(media.probe(film), size, crop=not loop)},fps={FPS},"
+                      f"tpad=stop_mode=clone:stop_duration=30,trim=end_frame={frames},"
+                      "scale=out_color_matrix=bt601:out_range=pc,format=yuvj444p[out]"),
+                     "-map", "[out]", "-an", "-frames:v", frames, "-q:v", "2", scratch / "%05d.jpg"],
+                    cancelled=stop,
                 )
-
-            closing = card and last and logo is not None
-            below = 0
-            if logo:
-                layer = media.logo_layer(
-                    self.asset_path(project.id, logo), size, large=closing
-                )
-                add(*layer, enters=closing)
-                if closing:
-                    below = layer[2] + layer[0].height + height // 24
-            if heading:
-                add(*media.heading_layer(heading, size, accent, card=card, below=below), enters=True)
-            if words:
-                listing = media.captions(words, frames / FPS, size, accent, scratch)
-                layers += 1
-                inputs.extend(["-f", "concat", "-safe", "0", "-i", listing])
-                y = round(height * (0.70 if height > width else 0.76))
-                chain.append(f"[{layers}:v]fps={FPS},format=rgba[l{layers}]")
-                chain.append(
-                    f"[v{layers - 1}][l{layers}]overlay=x=0:y={y}:format=gbrp:"
-                    f"eof_action=repeat[v{layers}]"
-                )
-            chain.append(f"[v{layers}]trim=end_frame={frames},{media.TO_YUV}[out]")
+                made = len(list(scratch.glob("*.jpg")))
+                if not made:
+                    raise MediaError(f"Scene {take.index + 1}: this clip has no readable picture")
+                data["media"] = {"film": scratch.as_uri(), "count": made, "layout": "full"}
+            else:
+                picture = take.first or self.asset_path(project.id, asset)
+                clear, shape = media.shown_picture(picture, scratch / "picture.png", size)
+                url = (scratch / "picture.png").as_uri()
+                if clear:
+                    # A cut-out product floats in front of the design.
+                    data |= {"kind": "object", "icon": {"object": url}, "extras": []}
+                else:
+                    whole = asset is not None and asset.role in ("logo", "product") and take.first is None
+                    framed = take.how in ("stock", "drawn", "file") and take.index % 3 == 2
+                    lost = 1 - min(shape * size[1] / size[0], size[0] / size[1] / shape)
+                    layout = "whole" if whole else "frame" if framed or lost > 0.45 else "full"
+                    data["media"] = {"still": url, "layout": layout, "shape": round(shape, 3)}
+            if take.found and take.found.on_picture:
+                data["credit"] = take.found.on_picture
+            if logo and not (asset and asset.id == logo.id):
+                path = self.asset_path(project.id, logo)
+                mark = {"url": path.as_uri(), "plate": media.dark(path) and take.drawing["theme"] != "clean"}
+                data["mark" if data["kind"] == "closing" else "logo"] = mark
+            stage.show(data)
             part = scratch / "scene.mp4"
             media.ffmpeg(
-                [*inputs, "-filter_complex", ";".join(chain), "-map", "[out]", "-an",
-                 "-frames:v", frames, *media.WORKING, *media.COLOR, part],
-                frames=stills,
-                cancelled=self._stop.is_set,
+                ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", FPS, "-i", "pipe:0", "-vf",
+                 ("scale=in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,"
+                  "format=yuv420p"), "-an", *media.WORKING, *media.COLOR, part],
+                frames=stage.film(frames),
+                cancelled=stop,
             )
             os.replace(part, take.file)
 
+    @staticmethod
+    def _transition(project: Project, index: int) -> str:
+        """How scene `index` begins."""
+        chosen = project.style.transition
+        if chosen == "auto":
+            return TRANSITIONS[(index - 1) % len(TRANSITIONS)]
+        return {"fade": "fade", "slide": "smoothleft", "cut": ""}[chosen]
+
     def _join(self, project: Project, takes: list[Take], tail: int, folder: Path) -> list[Path]:
         """Blend the end of each scene into the next one. Every joined piece keeps its length."""
-        kind = {"fade": "fade", "slide": "smoothleft", "cut": ""}[project.style.transition]
         pieces: list[Path] = []
         for before, take in zip([None, *takes[:-1]], takes, strict=True):
             self._check_stop()
+            kind = self._transition(project, take.index) if before else ""
             key = fingerprint(LOOK, before and before.key, take.key, kind)
             target = folder / f"{key}.mp4"
             pieces.append(target)
@@ -1102,7 +1249,7 @@ class VideoService:
                         track[begin : begin + len(take.audio)] += take.audio
                 voice.write_wav(scratch / "voice.wav", track, voice.RATE)
                 inputs += ["-i", scratch / "voice.wav"]
-                chain.append("[1:a]aresample=48000,aformat=channel_layouts=stereo[t0]")
+                chain.append(f"[1:a]aresample=48000,{VOICE_SOUND},aformat=channel_layouts=stereo[t0]")
                 talk.append("[t0]")
             for take in takes:
                 if not (take.scene.clip_sound and take.asset and take.asset.has_sound):
@@ -1126,24 +1273,35 @@ class VideoService:
                 if talk
                 else f"anullsrc=r=48000:cl=stereo,atrim=end={total:.3f}[talk]"
             )
-            music = next((a for a in reversed(project.assets) if a.role == "music"), None)
             loud = bool(talk)
+            effects = self._effects(project, takes)
+            if effects:
+                n = sum(1 for item in inputs if item == "-i")
+                voice.write_wav(scratch / "effects.wav", sound.track(effects, total), sound.RATE)
+                inputs += ["-i", scratch / "effects.wav"]
+                chain += [f"[{n}:a]volume={project.style.effects_volume / 100:.2f}[fx]",
+                          "[talk][fx]amix=inputs=2:normalize=0:duration=first[voices]"]
+                loud = True
+            else:
+                chain.append("[talk]anull[voices]")
+            music, own = self._music(project)
             if music and project.style.music_volume:
                 n = sum(1 for item in inputs if item == "-i")
-                inputs += ["-stream_loop", "-1", *media.source(self.asset_path(project.id, music))]
+                inputs += ["-stream_loop", "-1", *media.source(music)]
+                even = "loudnorm=I=-16:TP=-2,aresample=48000," if own else "volume=2dB,"
                 chain += [
                     (f"[{n}:a:0]aresample=48000,aformat=channel_layouts=stereo,"
-                    f"atrim=end={total:.3f},loudnorm=I=-16:TP=-2,aresample=48000,"
+                    f"atrim=end={total:.3f},{even}"
                     f"volume={project.style.music_volume / 100:.2f},afade=t=in:d=0.8,"
                     f"afade=t=out:st={max(0.0, total - 1.8):.3f}:d=1.8[music]"),
-                    "[talk]asplit[talk1][talk2]",
+                    "[voices]asplit[talk1][talk2]",
                     ("[music][talk1]sidechaincompress=threshold=0.03:ratio=5:attack=40:release=450"
                     "[bed]"),
                     "[talk2][bed]amix=inputs=2:normalize=0:duration=first[mix]",
                 ]
                 loud = True
             else:
-                chain.append("[talk]anull[mix]")
+                chain.append("[voices]anull[mix]")
             level = "loudnorm=I=-14:TP=-1.5:LRA=11," if loud else ""
             chain.append(f"[mix]{level}aresample=48000[sound]")
             media.ffmpeg(
@@ -1153,6 +1311,32 @@ class VideoService:
                  "-metadata", "comment=Made with OpenFlow. Contains AI-generated content.", output],
                 cancelled=self._stop.is_set,
             )
+
+    def _music(self, project: Project) -> tuple[Path | None, bool]:
+        """The track, and whether it is the owner's own file."""
+        file = next((a for a in reversed(project.assets) if a.role == "music"), None)
+        if file:
+            return self.asset_path(project.id, file), True
+        mood = project.style.music
+        if mood == "auto":
+            mood = project.mood if project.mood in direct.MOODS else direct.mood_for(
+                project.brief.tone, project.brief.topic)
+        return (None if mood == "none" else sound.music(mood)), False
+
+    def _effects(self, project: Project, takes: list[Take]) -> list[tuple[str, float, float]]:
+        """Every sound effect of the video, with its time and strength."""
+        if not project.style.effects_volume:
+            return []
+        effects = []
+        for take in takes:
+            if take.index and (kind := self._transition(project, take.index)):
+                # A soft fade needs no sound.
+                strength = 0.16 if kind == "fade" else 0.5
+                effects.append((f"whoosh-{take.index % 3 + 1}", take.start - 0.1, strength))
+            effects += [
+                (name, take.start + at, strength) for name, at, strength in direct.events(take.drawing)
+            ]
+        return effects
 
     def _review(
         self, project: Project, takes: list[Take], output: Path, size,
@@ -1192,13 +1376,20 @@ class VideoService:
             return ("Scene " if len(found) == 1 else "Scenes ") + ", ".join(found) if found else ""
 
         for how, text in (
-            ("card_instead", "shown as text cards, because no video model is ready"),
+            ("graphic_instead", "drawn as graphics, because no video model is ready"),
             ("file_instead", "shows your picture, because no video model is ready"),
             ("photo", "shows the photo without lip-sync, because the speaking model is not ready"),
             ("photo_moved", ""),
         ):
             if text and (which := scenes(how)):
                 checks.append({"ok": False, "text": f"{which}: {text}"})
+        empty = [str(t.index + 1) for t in takes if t.scene.visual == "stock" and t.found is None]
+        if empty:
+            why = self.library.failure or "No free photo fits well enough."
+            if not self.settings()["stock"]:
+                why = "Free photos are switched off."
+            which = ("Scene " if len(empty) == 1 else "Scenes ") + ", ".join(empty)
+            checks.append({"ok": False, "text": f"{which}: drawn as graphics. {why}"})
         seen = [t for t in takes if t.checks]
         what = "pictures" if all(t.how == "drawn" for t in seen) else "clips"
         judged = [t for t in seen if t.checks[-1].verdict]
@@ -1242,6 +1433,7 @@ class VideoService:
             "height": size[1],
             "bytes": output.stat().st_size,
             "checks": checks,
+            "credits": list(dict.fromkeys(t.found.credit for t in takes if t.found)),
             "scenes": [
                 {"id": t.scene.id, "start": round(t.start, 2), "seconds": round(t.seconds, 2),
                  "how": t.how, "tries": sum(c.tries for c in t.checks)}

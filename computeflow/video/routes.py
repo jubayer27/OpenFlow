@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
-from pydantic import Field
+from pydantic import Field, SecretStr
 
 from computeflow.video import script
 from computeflow.video.check import Checker, CheckUnavailable
@@ -84,6 +84,9 @@ class SettingsInput(Strict):
     # Giving an address means the owner's own ComfyUI is used from now on.
     engine_url: str | None = Field(default=None, min_length=8, max_length=300)
     quality: Literal["pictures", "standard", "high"] | None = None
+    # Whether free photo libraries may be asked, and the owner's own key for one of them.
+    stock: bool | None = None
+    pexels_key: SecretStr | None = Field(default=None, max_length=100)
 
 
 class SetupInput(Strict):
@@ -143,16 +146,19 @@ def build_router(service: Callable[[], VideoService], ask: Ask, sees: Sees) -> A
         if not lines:
             raise ValueError("Write or paste a script first")
         review: list[str] = []
+        mood = ""
+        means = await asyncio.to_thread(service().means)
         if body.model is None:
-            scenes = script.simple_scenes(project, lines)
+            scenes = script.simple_scenes(project, lines, means)
         else:
-            prompt = script.scenes_prompt(project, lines, body.notes, body.improve)
+            prompt = script.scenes_prompt(project, lines, body.notes, body.improve, means)
             tokens = 160 * (len(lines) + script.MAX_ADDED) + 400 + THINKING_TOKENS
             answer = await ask(prompt, tokens, body.model, body.usd_cap)
-            scenes, review = script.read_scenes(answer.text, project, lines, body.improve)
+            scenes, review, mood = script.read_scenes(
+                answer.text, project, lines, body.improve, means)
 
         def edit(current: Project) -> None:
-            current.scenes, current.review = scenes, review
+            current.scenes, current.review, current.mood = scenes, review, mood
 
         return service().store.change(project.id, edit, revision=project.revision)
 
@@ -194,7 +200,9 @@ def build_router(service: Callable[[], VideoService], ask: Ask, sees: Sees) -> A
     @router.put("/video-tools")
     def save_tools(settings: SettingsInput) -> dict:
         with refusals():
-            changes = settings.model_dump(exclude_none=True)
+            changes = settings.model_dump(exclude_none=True, exclude={"pexels_key"})
+            if settings.pexels_key is not None:
+                service().save_pexels_key(settings.pexels_key.get_secret_value().strip())
             if settings.engine_url:
                 changes["managed"] = False
             service().save_settings(**changes)

@@ -1,0 +1,140 @@
+/* 1rem is 16 px in a picture whose short side is 1080 px; stage.js sets it. */
+@font-face { font-family: Display; src: url("../fonts/BricolageGrotesque.ttf"); font-weight: 200 800; }
+@font-face { font-family: Text; src: url("../fonts/PlusJakartaSans.ttf"); font-weight: 200 800; }
+
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+body { font-family: Text, "Noto Sans", "Helvetica Neue", Arial, sans-serif; color: var(--ink); font-weight: 600; -webkit-font-smoothing: antialiased; }
+.fill { position: absolute; inset: 0; overflow: hidden; }
+.midnight, .clean, .vivid { color: var(--ink); }
+
+/* Themes: a dark one, a light one, and one in the owner's color. */
+.midnight { --bg: color-mix(in oklab, #0a0c13, var(--accent) 7%); --glow: 24%; --ink: #fff; --soft: rgb(255 255 255 / .68); --panel: color-mix(in oklab, #171a25, var(--accent) 6%); --panel-ink: #fff; --edge: rgb(255 255 255 / .13); --mark: var(--bright); --line: rgb(255 255 255 / .1); --shadow: 0 2rem 4rem rgb(0 0 0 / .45); --muted: rgb(255 255 255 / .2); }
+.clean { --bg: color-mix(in oklab, #f6f4ef, var(--accent) 4%); --glow: 22%; --ink: #14161d; --soft: #5b606d; --panel: #fff; --panel-ink: #14161d; --edge: rgb(20 22 29 / .07); --mark: var(--deep); --line: rgb(20 22 29 / .08); --shadow: 0 1.6rem 3.4rem rgb(40 34 20 / .16); --muted: rgb(20 22 29 / .14); }
+.vivid { --bg: var(--accent); --glow: 0%; --ink: var(--on); --soft: color-mix(in srgb, var(--on) 78%, var(--accent)); --panel: #fff; --panel-ink: #14161d; --edge: rgb(20 22 29 / .05); --mark: var(--on); --line: color-mix(in srgb, var(--on) 14%, transparent); --shadow: 0 1.8rem 3.6rem rgb(0 0 0 / .22); --muted: rgb(20 22 29 / .16); }
+
+.back { background: var(--bg); }
+.vivid .back { background: linear-gradient(155deg, color-mix(in oklab, var(--accent), #fff 14%), var(--accent) 45%, color-mix(in oklab, var(--accent), var(--turn) 60%)); }
+.blob { position: absolute; border-radius: 50%; width: 90rem; height: 90rem; margin: -45rem; background: radial-gradient(closest-side, color-mix(in oklab, var(--tone), transparent calc(100% - var(--glow))), transparent); }
+.pattern { position: absolute; inset: -12rem; color: var(--line); }
+.pattern svg { width: 100%; height: 100%; display: block; }
+.grain { position: absolute; inset: 0; opacity: .05; mix-blend-mode: overlay; }
+
+/* The content keeps clear of the captions, and of the buttons that apps lay over a video. */
+.safe { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 3rem; }
+.portrait .safe { inset: 11% 5rem 14%; }
+.portrait.spoken .safe { bottom: 35%; }
+.landscape .safe { inset: 9% 7rem 9%; }
+.landscape.spoken .safe { bottom: 23%; }
+.square .safe { inset: 9% 5rem 9%; }
+.square.spoken .safe { bottom: 25%; }
+.portrait.branded .safe, .landscape.branded .safe { top: 17%; }
+.square.branded .safe { top: 18%; }
+
+.big { font-family: Display, Text, sans-serif; font-weight: 800; line-height: 1.04; letter-spacing: -.022em; text-wrap: balance; }
+.head { font-family: Display, Text, sans-serif; font-weight: 700; font-size: 5rem; line-height: 1.08; letter-spacing: -.015em; text-wrap: balance; }
+.w { display: inline-block; overflow: clip; overflow-clip-margin: .06em; padding: .08em .02em .16em; margin: -.08em -.02em -.16em; vertical-align: top; }
+.w > span { display: inline-block; position: relative; }
+.w.key > span { color: var(--mark); }
+.vivid .w.key > span::after { content: ""; position: absolute; left: 0; right: 0; bottom: .02em; height: .09em; background: currentColor; border-radius: 1em; transform: scaleX(var(--sweep, 0)); transform-origin: left; }
+
+.tile { position: relative; flex: none; display: grid; place-items: center; width: 8.4rem; height: 8.4rem; border-radius: 2.3rem; background: color-mix(in oklab, var(--accent), transparent 82%); color: var(--mark); }
+.vivid .tile { background: color-mix(in oklab, var(--accent), #fff 72%); color: #14161d; }
+.tile svg { width: 58%; height: 58%; }
+.tile img { width: 76%; height: 76%; object-fit: contain; filter: drop-shadow(0 .5rem .6rem rgb(0 0 0 / .22)); }
+
+.panel { position: relative; background: var(--panel); color: var(--panel-ink); border: .12rem solid var(--edge); border-radius: 2.4rem; box-shadow: var(--shadow); }
+.lit { position: absolute; inset: -.12rem; border-radius: inherit; border: .34rem solid var(--accent); opacity: 0; }
+
+.vivid .lit { border-color: #14161d; }
+
+.rows { display: flex; flex-direction: column; gap: 2.2rem; }
+.row { display: flex; align-items: center; gap: 2.6rem; padding: 2.1rem 2.8rem 2.1rem 2.2rem; font-size: 3.4rem; line-height: 1.16; font-weight: 700; }
+.landscape .rows { display: grid; grid-template-columns: 1fr 1fr; gap: 2.2rem; }
+.landscape .rows.odd > :first-child { grid-column: 1 / -1; }
+
+.steps { position: relative; display: flex; flex-direction: column; gap: 2.8rem; }
+.step { display: flex; align-items: center; gap: 2.4rem; }
+.step .dot { position: relative; z-index: 1; flex: none; width: 7.4rem; height: 7.4rem; border-radius: 50%; display: grid; place-items: center; font-family: Display; font-size: 3.6rem; font-weight: 800; background: var(--accent); color: var(--on); box-shadow: 0 0 0 .8rem color-mix(in oklab, var(--accent), transparent 78%); }
+.vivid .step .dot { background: #14161d; color: #fff; box-shadow: 0 0 0 .8rem rgb(20 22 29 / .12); }
+.step .say { flex: 1; padding: 2.3rem 2.4rem; font-size: 3.2rem; line-height: 1.16; font-weight: 700; display: flex; align-items: center; gap: 1.8rem; }
+.step .say .tile { width: 6.4rem; height: 6.4rem; border-radius: 1.8rem; }
+.rail { position: absolute; left: 3.4rem; width: .6rem; border-radius: 1rem; background: var(--accent); transform-origin: top; }
+.vivid .rail { background: #14161d; }
+.landscape .steps { flex-direction: row; gap: 2.6rem; align-items: stretch; }
+.landscape .step { flex: 1; flex-direction: column; gap: 2.4rem; }
+.landscape .step .say { width: 100%; flex-direction: column; text-align: center; font-size: 2.5rem; justify-content: center; }
+.landscape .rail { left: auto; top: 3.4rem; height: .6rem; width: auto; transform-origin: left; }
+
+.count { font-family: Display; font-weight: 800; letter-spacing: -.04em; line-height: .95; font-variant-numeric: tabular-nums; color: var(--mark); white-space: nowrap; }
+.label { font-size: 4rem; line-height: 1.2; font-weight: 700; text-wrap: balance; }
+.middle { align-items: center; text-align: center; }
+.ring { position: relative; width: 42rem; height: 42rem; display: grid; place-items: center; }
+.ring { flex: none; }
+.landscape .ring { width: 38rem; height: 38rem; }
+.ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.side { flex-direction: row !important; align-items: center; gap: 6rem !important; text-align: left; }
+
+.bars { display: flex; flex-direction: column; gap: 3.2rem; }
+.bar .top { display: flex; justify-content: space-between; align-items: baseline; gap: 2rem; font-size: 3.1rem; font-weight: 700; margin-bottom: 1.1rem; }
+.bar .top b { font-family: Display; font-size: 4.4rem; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar .track { height: 4.2rem; border-radius: 2.1rem; background: var(--line); overflow: hidden; }
+.bar .track i { display: block; height: 100%; border-radius: 2.1rem; background: var(--muted); transform-origin: left; }
+.bar.most .track i { background: linear-gradient(90deg, color-mix(in oklab, var(--accent), var(--turn) 35%), var(--accent)); }
+.vivid .bar.most .track i { background: #14161d; }
+.bar.most b { color: var(--mark); }
+
+.versus { position: relative; display: flex; flex-direction: column; gap: 2.6rem; }
+.landscape .versus, .square .versus { flex-direction: row; }
+.versus .panel { flex: 1; display: flex; align-items: center; gap: 2.4rem; padding: 3rem; font-size: 3.8rem; line-height: 1.12; font-weight: 700; min-height: 18rem; }
+.landscape .versus .panel, .square .versus .panel { flex-direction: column; text-align: center; justify-content: center; padding: 3.6rem 2.6rem; }
+.versus .panel .tile { width: 11rem; height: 11rem; }
+.versus .good { background: var(--accent); color: var(--on); border-color: transparent; }
+.vivid .versus .good { background: #14161d; color: #fff; }
+.versus .good .tile { background: rgb(255 255 255 / .24); color: inherit; }
+.versus .less { opacity: .86; }
+.vs { position: absolute; z-index: 2; left: 50%; top: 50%; width: 7rem; height: 7rem; margin: -3.5rem; border-radius: 50%; display: grid; place-items: center; font-family: Display; font-weight: 800; font-size: 2.5rem; background: var(--ink); color: var(--bg); box-shadow: 0 0 0 .8rem var(--bg); }
+
+.quote { font-family: Display, Text, sans-serif; font-weight: 700; line-height: 1.16; letter-spacing: -.012em; text-wrap: pretty; }
+.quote::before { content: ""; display: block; width: 9rem; height: 1rem; border-radius: 1rem; background: var(--mark); margin-bottom: 3rem; transform: scaleX(var(--sweep, 0)); transform-origin: left; }
+
+.hero { position: relative; display: grid; place-items: center; width: 38rem; height: 38rem; flex: none; }
+.hero > img, .hero > svg { width: 25rem; height: 25rem; object-fit: contain; filter: drop-shadow(0 2rem 2rem rgb(0 0 0 / .32)); color: var(--mark); }
+.hero.small { width: 23rem; height: 23rem; } .hero.small > img, .hero.small > svg { width: 20rem; height: 20rem; }
+.hero .halo { position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in oklab, var(--accent), transparent 52%), transparent); }
+.vivid .hero .halo { background: radial-gradient(closest-side, rgb(255 255 255 / .55), transparent); }
+.hero .orbit { position: absolute; inset: 0; border-radius: 50%; border: .16rem dashed color-mix(in oklab, var(--mark), transparent 62%); }
+.hero .moon { position: absolute; left: 50%; top: 50%; margin: -3.4rem; width: 6.8rem; height: 6.8rem; border-radius: 50%; box-shadow: var(--shadow); background: var(--panel); }
+.portrait .stack { align-items: center; text-align: center; }
+.landscape .stack { flex-direction: row; align-items: center; gap: 6rem; }
+.landscape .stack > .words { flex: 1; }
+.square .stack { align-items: center; text-align: center; gap: 1.6rem; }
+.square .hero { width: 26rem; height: 26rem; } .square .hero > img, .square .hero > svg { width: 20rem; height: 20rem; }
+
+.shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 38%; will-change: transform; }
+.shot.far { object-fit: cover; filter: blur(2.4rem) brightness(.5); inset: -4rem; width: calc(100% + 8rem); height: calc(100% + 8rem); }
+.shot.whole { object-fit: contain; object-position: 50% 45%; }
+.shade { background: linear-gradient(180deg, rgb(6 8 12 / .5), transparent 26%, transparent 52%, rgb(6 8 12 / .66)); }
+.frame { position: relative; border-radius: 3rem; overflow: hidden; box-shadow: var(--shadow), 0 0 0 .5rem var(--panel); flex: 1; min-height: 0; }
+.landscape .framed { flex-direction: row; align-items: center; gap: 5rem; } .landscape .framed .words { flex: 1; }
+.over { position: absolute; left: 5rem; right: 26%; top: 9.5%; display: flex; gap: 1.6rem; align-items: stretch; color: #fff; }
+.over i { width: .8rem; border-radius: 1rem; background: var(--bright); transform-origin: top; }
+.over .head { font-size: 4rem; text-shadow: 0 .2rem 1.4rem rgb(0 0 0 / .55); } .over .w.key > span { color: var(--bright); }
+.landscape .over { left: 7rem; top: 9%; right: 40%; }
+
+.logo { position: absolute; right: 5rem; top: 9%; max-width: 13rem; max-height: 6.4rem; object-fit: contain; object-position: right top; }
+.landscape .logo { right: 7rem; top: 8%; }
+.logo.plate, .mark.plate { background: rgb(255 255 255 / .94); padding: .9rem; border-radius: 1.2rem; }
+.mark { max-width: 34rem; max-height: 17rem; object-fit: contain; }
+.credit { position: absolute; left: 1.6rem; bottom: 1.2rem; font-size: 1.15rem; font-weight: 500; color: rgb(255 255 255 / .72); text-shadow: 0 0 .5rem rgb(0 0 0 / .8); max-width: 80%; }
+.spark { position: absolute; width: 1.1rem; height: 2.1rem; border-radius: .4rem; }
+
+.captions { position: absolute; left: 0; right: 0; display: grid; place-items: center; }
+.portrait .captions { top: 69%; height: 13%; } .landscape .captions { top: 80%; height: 13%; } .square .captions { top: 78%; height: 15%; }
+.line { grid-area: 1 / 1; max-width: 86%; text-align: center; font-weight: 800; font-size: 4.5rem; line-height: 1.24; letter-spacing: -.01em; color: #fff; text-wrap: balance; }
+.landscape .line { font-size: 3.5rem; } .square .line { font-size: 3.9rem; }
+.line span { position: relative; display: inline-block; padding: 0 .12em; margin: 0 -.05em; -webkit-text-stroke: .24em rgb(8 10 14 / .92); paint-order: stroke fill; }
+.line span.now { color: var(--on); -webkit-text-stroke: 0; background: var(--accent); border-radius: .24em; }
+.quiet .line { color: var(--ink); } .quiet .line span { -webkit-text-stroke: 0; }
+.vivid .quiet .line span.now { background: #14161d; color: #fff; }
+.square .framed { align-items: center; text-align: center; } .square .framed .words { width: 100%; }
